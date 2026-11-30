@@ -9,6 +9,7 @@ on:
       - 'software_gpu/graphics/**'
       - 'software_gpu/benchmarks/compare_shader_hotpaths.py'
       - 'software_gpu/benchmarks/compare_shader_frames.py'
+      - 'software_gpu/benchmarks/compare_tile_backends.py'
       - 'software_gpu/tests/test_shader_clamp_optimizations.py'
       - 'software_gpu/tests/test_shader_frames.py'
       - '.github/workflows/main-performance-metrics.yml'
@@ -60,6 +61,7 @@ jobs:
           import numpy as np
 
           from software_gpu.benchmarks.compare_shader_frames import validate as validate_frames
+          from software_gpu.benchmarks.compare_shader_hotpaths import SOURCE_PATHS as HOTPATH_SOURCE_PATHS
 
           expected = os.environ["EXPECTED_HEAD"]
           hot_path = Path(os.environ["HOTPATH_REPORT"])
@@ -70,6 +72,13 @@ jobs:
                                separators=(",", ":"), allow_nan=False).encode()
           assert hashlib.sha256(payload).hexdigest() == checksum, "hotpath receipt digest mismatch"
           assert hot["source_head"] == expected, "hotpath receipt is for another commit"
+          assert hot["protocol"] == "are.shader.hotpath.microbench.v1"
+          assert set(hot["source_sha256"]) == set(HOTPATH_SOURCE_PATHS)
+          assert set(hot["cases"]) == {
+              "blinn_channel_clamp_only",
+              "vertex_color_full_scalar_function",
+              "vertex_color_full_batch_function",
+          }
           assert hot["status"] == "PASS", "hotpath benchmark did not pass"
           assert hot["repeats"] == 15 and len(hot["cases"]) == 3
           for source, digest in hot["source_sha256"].items():
