@@ -1,0 +1,51 @@
+{
+  "android_api": 35,
+  "apks": [
+    {
+      "abi": "x86_64",
+      "bytes": 223692635,
+      "name": "AREGeckoViewPrototype-x86_64-debug.apk",
+      "sha256": "1b0abc8b99c08bd5e3e7b2144fce94129e5c6431438c0ee2f7d02981a8a6eded"
+    },
+    {
+      "abi": "arm64-v8a",
+      "bytes": 204427747,
+      "name": "AREGeckoViewPrototype-arm64-v8a-debug.apk",
+      "sha256": "ea76af0b617144d64c8e4e1e1c3f40a56f5f572077bbb78f7a8c23482f849da9"
+    }
+  ],
+  "arm64_runtime_verified": false,
+  "checks": {
+    "actual_ui_clicks": true,
+    "browser_pixel_hash": true,
+    "canvas_pixel_hash": true,
+    "full_pixel_oracle": true,
+    "gecko_roundtrip": true,
+    "install": true,
+    "installed_apk_bytes": true,
+    "jni_native_pixels": true,
+    "launch": true,
+    "repeat_identical_bytes": true,
+    "uninstall": true,
+    "unsupported_scene_rejected": true
+  },
+  "device_kind": "emulator",
+  "executed_abi": "x86_64",
+  "geckoview_version": "161.0.20261118180411",
+  "native_source_sha256": "cd8ff8dcc792f643fdd4663dc70ad05384bf5d9bb6912e305aff7b255a45ff86",
+  "observations": {
+    "activity_total_time_ms": 2905,
+    "bridge_ready_wall_ms": 13648,
+    "native_render_ns": [
+      396982,
+      336301
+    ],
+    "total_pss_kib": 284582
+  },
+  "passed": true,
+  "rgba_sha256": "4b0b968560730b1a283a0f00946021da727ec963a7311ca120422424a841e91a",
+  "schema": "are.geckoview-emulator-smoke.v1",
+  "scope": "Real GeckoView roundtrip and fixed native CPU scene on x86_64 emulator; ARM64 built only. No browser GPU backend replacement, device benchmark, or production-signed release.",
+  "signing_scope": "debug-test-only",
+  "source_sha": "995419a3be8521491522b82767cc25308f654afe"
+}
