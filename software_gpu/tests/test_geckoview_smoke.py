@@ -206,7 +206,12 @@ class GeckoUiAndArchiveAdmissionTests(unittest.TestCase):
                                   timeout_seconds=0.002, interval_seconds=0)
 
         def late_observation():
-            time.sleep(0.004)
+            # A short sleep can finish within one coarse monotonic-clock tick.
+            # Observe real clock progress, so this capture actually returns late.
+            minimum_elapsed = max(0.020, 4 * time.get_clock_info("monotonic").resolution)
+            started = time.monotonic()
+            while time.monotonic() - started <= minimum_elapsed:
+                time.sleep(0.005)
             return status_xml("Bereit")
 
         with self.assertRaises(ReleaseGateError):

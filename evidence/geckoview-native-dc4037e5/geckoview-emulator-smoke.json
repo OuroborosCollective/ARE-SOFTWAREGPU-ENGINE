@@ -1,0 +1,64 @@
+{
+  "android_api": 35,
+  "apks": [
+    {
+      "abi": "x86_64",
+      "bytes": 223692691,
+      "name": "AREGeckoViewPrototype-x86_64-debug.apk",
+      "sha256": "b618080c2d32ee4908c3f68db71d8d39021da0ad67334a7c220bb94c33c02523"
+    },
+    {
+      "abi": "arm64-v8a",
+      "bytes": 204427803,
+      "name": "AREGeckoViewPrototype-arm64-v8a-debug.apk",
+      "sha256": "a6272e7c7abd1c734d4a44cc656ac9e3d5e4edf7eacad5327d0e874c8e82be21"
+    }
+  ],
+  "arm64_runtime_verified": false,
+  "checks": {
+    "actual_ui_clicks": true,
+    "browser_pixel_hash": true,
+    "canvas_pixel_hash": true,
+    "controlled_activity_restart": true,
+    "full_pixel_oracle": true,
+    "gecko_roundtrip": true,
+    "install": true,
+    "installed_apk_before_restart": true,
+    "installed_apk_bytes": true,
+    "jni_native_pixels": true,
+    "launch": true,
+    "repeat_identical_bytes": true,
+    "uninstall": true,
+    "unsupported_scene_rejected": true
+  },
+  "device_kind": "emulator",
+  "executed_abi": "x86_64",
+  "geckoview_version": "161.0.20261118180411",
+  "native_source_sha256": "cd8ff8dcc792f643fdd4663dc70ad05384bf5d9bb6912e305aff7b255a45ff86",
+  "observations": {
+    "activity_total_time_ms": 2895,
+    "bridge_ready_wall_ms": 15570,
+    "native_render_ns": [
+      2150548,
+      684341
+    ],
+    "restart_ready_wall_ms": 4092,
+    "restarted_native_render_ns": 629816,
+    "total_pss_kib": 275084
+  },
+  "passed": true,
+  "restart": {
+    "fault_injection": false,
+    "native_invocations": 1,
+    "previous_receipts_cleared": true,
+    "request_id": "render-1",
+    "rgba_sha256": "4b0b968560730b1a283a0f00946021da727ec963a7311ca120422424a841e91a",
+    "same_process": true,
+    "scope": "healthy controlled Activity.recreate via observed native UI button"
+  },
+  "rgba_sha256": "4b0b968560730b1a283a0f00946021da727ec963a7311ca120422424a841e91a",
+  "schema": "are.geckoview-emulator-smoke.v1",
+  "scope": "Real GeckoView roundtrip and fixed native CPU scene on x86_64 emulator; ARM64 built only. Includes a healthy controlled Activity restart in the same process; no fault injection. No browser GPU backend replacement, device benchmark, or production-signed release.",
+  "signing_scope": "debug-test-only",
+  "source_sha": "dc4037e59361f8797c93d794fe1168ca2c0486e8"
+}
