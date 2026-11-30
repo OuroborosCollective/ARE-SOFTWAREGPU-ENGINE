@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import struct
 import tempfile
+import time
 import unittest
 from zipfile import ZipFile
 
@@ -95,9 +96,27 @@ class GeckoPixelOracleTests(unittest.TestCase):
 
 
 class GeckoReceiptAdmissionTests(unittest.TestCase):
-    def test_admits_complete_synthetic_receipt_only_as_unit_fixture(self):
-        self.assertEqual(smoke.verify_render_receipt(render_fixture(), smoke.expected_rgba(),
+    def test_restart_fixture_requires_reset_count_and_separate_exports(self):
+        original = render_fixture()
+        self.assertEqual(smoke.verify_render_receipt(original, smoke.expected_rgba(),
                                                     BUILD, "render-1", 1), EXPECTED_HASH)
+        restarted = dict(original, native_render_ns=2000)
+        self.assertEqual(smoke.verify_render_receipt(restarted, smoke.expected_rgba(),
+                                                    BUILD, "render-1", 1), EXPECTED_HASH)
+        with self.assertRaises(ReleaseGateError):
+            smoke.verify_render_receipt(dict(restarted, native_invocations=3), smoke.expected_rgba(),
+                                        BUILD, "render-1", 1)
+        with tempfile.TemporaryDirectory() as directory:
+            original_bytes = json.dumps(original).encode()
+            restarted_bytes = json.dumps(restarted).encode()
+            smoke.export_readback(directory, "render-1.json", original_bytes)
+            smoke.export_readback(directory, "restarted-render-1.json", restarted_bytes)
+            with self.assertRaises(FileExistsError):
+                smoke.export_readback(directory, "render-1.json", restarted_bytes)
+            self.assertEqual((Path(directory) / "render-1.json").read_bytes(), original_bytes)
+            self.assertEqual((Path(directory) / "restarted-render-1.json").read_bytes(), restarted_bytes)
+            with self.assertRaises(ReleaseGateError):
+                smoke.export_readback(directory, "../render-1.json", original_bytes)
 
     def test_rejects_missing_or_false_causal_identity(self):
         changes = {"source_sha": "3" * 40, "native_source_sha256": "4" * 64,
@@ -149,21 +168,49 @@ class GeckoReceiptAdmissionTests(unittest.TestCase):
 class GeckoUiAndArchiveAdmissionTests(unittest.TestCase):
     def test_tap_location_comes_from_observed_enabled_button_bounds(self):
         self.assertEqual(smoke.button_center(xml_fixture(), smoke.RENDER_BUTTON), (120, 110))
+        restart = xml_fixture(**{"content-desc": "ARE Restart diagnostic"})
+        self.assertEqual(smoke.button_center(restart, smoke.RESTART_BUTTON), (120, 110))
         for changes in ({"package": "another.app"}, {"enabled": "false"}, {"clickable": "false"},
                         {"bounds": "[1,2][1,2]"}, {"bounds": "unavailable"}):
             with self.subTest(changes=changes), self.assertRaises(ReleaseGateError):
                 smoke.button_center(xml_fixture(**changes), smoke.RENDER_BUTTON)
 
-    def test_ambiguous_buttons_and_status_are_not_accepted(self):
         root = smoke.ET.fromstring(xml_fixture())
         root.append(copy.deepcopy(root[0]))
         with self.assertRaises(ReleaseGateError):
             smoke.button_center(smoke.ET.tostring(root, encoding="unicode"), smoke.RENDER_BUTTON)
-        status = xml_fixture(**{"content-desc": smoke.STATUS_DESCRIPTION, "text": "Bereit"})
+
+    def test_status_resource_id_polling_and_deadline_are_strict(self):
+        def status_xml(text):
+            return xml_fixture(**{"content-desc": "",
+                                  "resource-id": "de.arelorian.softwaregpu.gecko:id/bridge_status", "text": text})
+
+        status = status_xml("Bereit")
         self.assertEqual(smoke.bridge_status(status), "Bereit")
+        self.assertEqual(smoke.bridge_status(xml_fixture(**{"content-desc": "ARE Bridge status", "text": "Bereit"})), "")
+        self.assertEqual(smoke.bridge_status(xml_fixture(**{"package": "another.app",
+                                                         "resource-id": smoke.STATUS_RESOURCE_ID, "text": "Bereit"})), "")
         root = smoke.ET.fromstring(status)
         root.append(copy.deepcopy(root[0]))
         self.assertEqual(smoke.bridge_status(smoke.ET.tostring(root, encoding="unicode")), "")
+
+        # Synthetic observations test the waiter only; the workflow supplies real UI snapshots.
+        waiting = iter((status_xml("Native Szene wird berechnet …"), status_xml("Native Szene wird berechnet …"),
+                        status_xml("Bild geprüft")))
+        self.assertEqual(smoke.wait_for_status(lambda: next(waiting), "Bild geprüft", interval_seconds=0),
+                         status_xml("Bild geprüft"))
+        with self.assertRaises(ReleaseGateError):
+            smoke.wait_for_status(lambda: status_xml("Fehler: BRIDGE_DISCONNECTED"), "Bereit")
+        with self.assertRaises(ReleaseGateError):
+            smoke.wait_for_status(lambda: status_xml("Native Szene wird berechnet …"), "Bild geprüft",
+                                  timeout_seconds=0.002, interval_seconds=0)
+
+        def late_observation():
+            time.sleep(0.004)
+            return status_xml("Bereit")
+
+        with self.assertRaises(ReleaseGateError):
+            smoke.wait_for_status(late_observation, "Bereit", timeout_seconds=0.002)
 
     def test_each_split_requires_its_own_real_elf_architecture(self):
         for abi in ("x86_64", "arm64-v8a"):

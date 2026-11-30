@@ -19,7 +19,7 @@ function failure() {
   canvas.hidden = true;
   placeholder.hidden = false;
   placeholder.textContent = "Kein bestätigtes aktuelles Bild.";
-  caption.textContent = "Die App meldet den Fehler. Für einen neuen Versuch die Diagnose neu öffnen.";
+  caption.textContent = "Die App meldet den Fehler. Für einen neuen Versuch oben „Diagnose neu starten“ wählen.";
   metadata.textContent = "BROWSER_VERIFICATION_FAILED";
   for (const id of ["request", "invocations", "abi", "red"]) document.getElementById(id).textContent = "—";
   return bridgeError();

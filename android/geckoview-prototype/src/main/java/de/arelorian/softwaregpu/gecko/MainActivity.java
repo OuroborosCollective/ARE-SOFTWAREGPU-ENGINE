@@ -70,6 +70,7 @@ public final class MainActivity extends Activity {
     private TextView status;
     private Button renderButton;
     private Button rejectButton;
+    private Button restartButton;
     private volatile boolean destroyed;
     private boolean broken;
     private boolean pageReady;
@@ -86,6 +87,7 @@ public final class MainActivity extends Activity {
         Phase phase = Phase.REQUEST;
         byte[] rgba;
         JSONObject receipt;
+        Runnable timeout;
 
         Pending(String id, String scene, WebExtension.Port port) {
             this.id = id;
@@ -145,7 +147,7 @@ public final class MainActivity extends Activity {
                     "resource://android/assets/extension/", EXTENSION_ID).accept(
                             this::extensionReady, error -> fail("EXTENSION_INSTALL_FAILED", error));
             ui.postDelayed(() -> {
-                if (!destroyed && !pageReady) fail("BRIDGE_START_TIMEOUT", null);
+                if (!destroyed && !broken && !pageReady) fail("BRIDGE_START_TIMEOUT", null);
             }, 90_000);
         } catch (Exception | LinkageError error) {
             fail("INITIALIZATION_FAILED", error);
@@ -169,7 +171,7 @@ public final class MainActivity extends Activity {
         status.setText("GeckoView startet …");
         status.setTextColor(Color.WHITE);
         status.setTextSize(16);
-        status.setContentDescription("ARE Bridge status");
+        status.setId(R.id.bridge_status);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         root.addView(status);
         LinearLayout buttons = new LinearLayout(this);
@@ -184,6 +186,13 @@ public final class MainActivity extends Activity {
         buttons.addView(renderButton, new LinearLayout.LayoutParams(0, -2, 1));
         buttons.addView(rejectButton, new LinearLayout.LayoutParams(0, -2, 1));
         root.addView(buttons);
+        restartButton = new Button(this);
+        restartButton.setText("Diagnose neu starten");
+        restartButton.setContentDescription("ARE Restart diagnostic");
+        restartButton.setOnClickListener(view -> {
+            if (!destroyed && pending == null && (broken || pageReady)) recreate();
+        });
+        root.addView(restartButton, new LinearLayout.LayoutParams(-1, -2));
         GeckoView geckoView = new GeckoView(this);
         geckoView.setId(1001);
         root.addView(geckoView, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -334,13 +343,14 @@ public final class MainActivity extends Activity {
         pending = current;
         status.setText(reject ? "Abweisung wird geprüft …" : "Native Szene wird berechnet …");
         updateButtons();
+        current.timeout = () -> {
+            if (live(current) && current.phase != Phase.PERSISTING) fail("REQUEST_TIMEOUT", null);
+        };
+        ui.postDelayed(current.timeout, 30_000);
         try {
             port.postMessage(new JSONObject().put("schema", BRIDGE_SCHEMA)
                     .put("kind", "render-command").put("request_id", id)
                     .put("scene", current.scene));
-            ui.postDelayed(() -> {
-                if (!destroyed && pending == current) fail("REQUEST_TIMEOUT", null);
-            }, 30_000);
         } catch (JSONException error) {
             fail("REQUEST_ENCODING_FAILED", error);
         }
@@ -399,6 +409,10 @@ public final class MainActivity extends Activity {
     }
 
     private void persist(Pending current, String successText) {
+        // A validated ACK ends the bridge deadline. Persistence has its own outcome;
+        // the old timer must not invalidate a write that is already being committed.
+        ui.removeCallbacks(current.timeout);
+        current.timeout = null;
         current.phase = Phase.PERSISTING;
         worker.execute(() -> {
             try {
@@ -514,10 +528,12 @@ public final class MainActivity extends Activity {
                 && pending == null && sequence < MAX_REQUESTS;
         renderButton.setEnabled(enabled);
         rejectButton.setEnabled(enabled);
+        restartButton.setEnabled(!destroyed && pending == null && (broken || pageReady));
     }
 
     private void fail(String code, Throwable error) {
-        if (destroyed) return;
+        if (destroyed || broken) return; // Keep the first terminal cause visible.
+        if (pending != null && pending.timeout != null) ui.removeCallbacks(pending.timeout);
         broken = true;
         pending = null;
         status.setText("Fehler: " + code);

@@ -37,7 +37,8 @@ RGBA_BYTES = WIDTH * HEIGHT * 4
 MAX_JSON_BYTES = 65536
 RENDER_BUTTON = "ARE Render fixed scene"
 REJECT_BUTTON = "ARE Check rejection"
-STATUS_DESCRIPTION = "ARE Bridge status"
+RESTART_BUTTON = "ARE Restart diagnostic"
+STATUS_RESOURCE_ID = PACKAGE + ":id/bridge_status"
 BUILD_TOOLS_VERSION = "37.0.0"
 
 
@@ -116,10 +117,38 @@ def button_center(xml, description):
 
 def bridge_status(xml):
     matches = [node.get("text", "") for node in ET.fromstring(xml).iter("node")
-               if node.get("package") == PACKAGE and node.get("content-desc") == STATUS_DESCRIPTION]
+               if node.get("package") == PACKAGE and node.get("resource-id") == STATUS_RESOURCE_ID]
     if len(matches) != 1:
         return ""
     return matches[0]
+
+
+def wait_for_status(capture, expected, *, timeout_seconds=30, interval_seconds=0.5):
+    """Observe the UI until its asynchronous update arrives, with a hard deadline."""
+    deadline = time.monotonic() + timeout_seconds
+    observed = ""
+    while time.monotonic() < deadline:
+        xml = capture()
+        observed = bridge_status(xml)
+        if "Fehler" in observed:
+            raise ReleaseGateError("Actual GeckoView UI reported: " + observed)
+        # A slow observation cannot convert an expired deadline into success.
+        if time.monotonic() >= deadline:
+            break
+        if observed == expected:
+            return xml
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(interval_seconds, remaining))
+    raise ReleaseGateError(f"Actual UI did not reach {expected!r} before its deadline; last status: {observed!r}")
+
+
+def export_readback(directory, name, data):
+    """Preserve each exported observation once, including before an app restart."""
+    if not re.fullmatch(r"(?:restarted-)?(?:render-[12]|reject-3)\.(?:json|rgba)", name):
+        raise ReleaseGateError("Unexpected evidence export name")
+    with (Path(directory) / name).open("xb") as target:
+        target.write(data)
 
 
 def verify_elf_header(header, abi):
@@ -247,19 +276,30 @@ def run_smoke(apk, arm64_apk, sha, output_dir, avd, expected_build):
             raise ReleaseGateError("App-private readback exceeds its byte budget")
         return data
 
-    def wait_receipt(name):
+    def wait_receipt(name, export_name=None):
+        exported = export_name or name
         for attempt in range(60):
             if private_exists(name):
                 data = private_read(name, MAX_JSON_BYTES)
                 record = json.loads(data.decode("utf-8"))
-                (output / name).write_bytes(data)
+                export_readback(output, exported, data)
                 return record
             if attempt % 10 == 0:
                 print("Waiting for actual GeckoView roundtrip " + name, flush=True)
-                if "Fehler" in bridge_status(snapshot("waiting-" + name.removesuffix(".json"))):
+                if "Fehler" in bridge_status(snapshot("waiting-" + exported.removesuffix(".json"))):
                     raise ReleaseGateError("Actual GeckoView UI reported a bridge error")
             time.sleep(1)
         raise ReleaseGateError("No acknowledged GeckoView roundtrip receipt: " + name)
+
+    def verify_installed_apk():
+        remote = command("shell", "pm", "path", PACKAGE)
+        if not re.fullmatch(r"package:/data/app/[^\r\n]+/base\.apk", remote):
+            raise ReleaseGateError("Installed prototype did not expose one APK")
+        with tempfile.TemporaryDirectory(prefix="are-gecko-installed-") as directory:
+            readback = Path(directory) / "installed.apk"
+            command("pull", remote.removeprefix("package:"), readback, timeout=90)
+            if digest(readback) != packages[0]["sha256"]:
+                raise ReleaseGateError("Installed APK bytes differ from inspected APK")
 
     log = (output / "emulator.log").open("wb")
     emulator = subprocess.Popen([str(sdk / "emulator/emulator"), "-avd", avd, "-port", "5554",
@@ -295,16 +335,8 @@ def run_smoke(apk, arm64_apk, sha, output_dir, avd, expected_build):
         total = re.search(r"^TotalTime:\s*(\d+)\s*$", launched, re.M)
         if not re.search(r"^Status: ok$", launched, re.M) or not total:
             raise ReleaseGateError("Actual Activity startup status/time missing")
-        for attempt in range(30):
-            xml = snapshot("ready")
-            if bridge_status(xml) == "Bereit":
-                button_center(xml, RENDER_BUTTON)
-                break
-            if "Fehler" in bridge_status(xml):
-                raise ReleaseGateError("GeckoView bridge initialization reported a real error")
-            time.sleep(1)
-        else:
-            raise ReleaseGateError("GeckoView bridge never became ready")
+        xml = wait_for_status(lambda: snapshot("ready"), "Bereit", timeout_seconds=90)
+        button_center(xml, RENDER_BUTTON)
         ready_ms = round((time.monotonic() - started) * 1000)
         frames, records = [], []
         for number in (1, 2):
@@ -313,10 +345,9 @@ def run_smoke(apk, arm64_apk, sha, output_dir, avd, expected_build):
             command("shell", "input", "tap", x, y)
             record = wait_receipt(f"render-{number}.json")
             rgba = private_read(f"render-{number}.rgba", RGBA_BYTES)
-            (output / f"render-{number}.rgba").write_bytes(rgba)
+            export_readback(output, f"render-{number}.rgba", rgba)
             verify_render_receipt(record, rgba, expected_build, f"render-{number}", number)
-            if bridge_status(snapshot(f"after-render-{number}")) != "Bild geprüft":
-                raise ReleaseGateError("Actual UI did not confirm the acknowledged image")
+            wait_for_status(lambda: snapshot(f"after-render-{number}"), "Bild geprüft")
             frames.append(rgba)
             records.append(record)
         if frames[0] != frames[1]:
@@ -327,21 +358,45 @@ def run_smoke(apk, arm64_apk, sha, output_dir, avd, expected_build):
         verify_rejection(rejection, expected_build)
         if private_exists("reject-3.rgba"):
             raise ReleaseGateError("Rejected scene produced a pixel file")
-        if bridge_status(snapshot("after-rejection")) != "Auftrag abgewiesen":
-            raise ReleaseGateError("Actual UI did not confirm the negative request")
+        wait_for_status(lambda: snapshot("after-rejection"), "Auftrag abgewiesen")
+
+        # This is a healthy user-controlled Activity recreation, not fault injection.
+        # Its original acknowledged evidence has already been exported above.
+        verify_installed_apk()
+        original_pid = command("shell", "pidof", PACKAGE)
+        if not re.fullmatch(r"[1-9][0-9]*", original_pid):
+            raise ReleaseGateError("Expected one live host process before Activity restart")
+        xml = wait_for_status(lambda: snapshot("before-restart"), "Auftrag abgewiesen")
+        x, y = button_center(xml, RESTART_BUTTON)
+        restarted = time.monotonic()
+        command("shell", "input", "tap", x, y)
+        wait_for_status(lambda: snapshot("restarted-ready"), "Bereit", timeout_seconds=90)
+        restart_ready_ms = round((time.monotonic() - restarted) * 1000)
+        if command("shell", "pidof", PACKAGE) != original_pid:
+            raise ReleaseGateError("Controlled Activity restart changed the Android host process")
+        previous_names = [f"{request}.{suffix}" for request in ("render-1", "render-2", "reject-3")
+                          for suffix in ("json", "rgba")]
+        for name in previous_names:
+            if private_exists(name):
+                raise ReleaseGateError("Previous app-private evidence survived Activity restart: " + name)
+        x, y = button_center(snapshot("before-restarted-render-1"), RENDER_BUTTON)
+        command("shell", "input", "tap", x, y)
+        restart_record = wait_receipt("render-1.json", export_name="restarted-render-1.json")
+        restart_rgba = private_read("render-1.rgba", RGBA_BYTES)
+        export_readback(output, "restarted-render-1.rgba", restart_rgba)
+        verify_render_receipt(restart_record, restart_rgba, expected_build, "render-1", 1)
+        if restart_rgba != frames[0]:
+            raise ReleaseGateError("Controlled Activity restart changed the fixed scene bytes")
+        wait_for_status(lambda: snapshot("after-restarted-render-1"), "Bild geprüft")
+        for name in previous_names:
+            if not name.startswith("render-1.") and private_exists(name):
+                raise ReleaseGateError("Previous app-private evidence reappeared after restart: " + name)
         meminfo = command("shell", "dumpsys", "meminfo", PACKAGE)
         (output / "meminfo.txt").write_text(meminfo + "\n", encoding="utf-8")
         total_pss_kib = parse_total_pss(meminfo)
-        if not command("shell", "pidof", PACKAGE):
-            raise ReleaseGateError("Prototype is not alive after rendering")
-        remote = command("shell", "pm", "path", PACKAGE)
-        if not re.fullmatch(r"package:/data/app/[^\r\n]+/base\.apk", remote):
-            raise ReleaseGateError("Installed prototype did not expose one APK")
-        with tempfile.TemporaryDirectory(prefix="are-gecko-installed-") as directory:
-            readback = Path(directory) / "installed.apk"
-            command("pull", remote.removeprefix("package:"), readback, timeout=90)
-            if digest(readback) != packages[0]["sha256"]:
-                raise ReleaseGateError("Installed APK bytes differ from inspected APK")
+        if command("shell", "pidof", PACKAGE) != original_pid:
+            raise ReleaseGateError("Original host process is not alive after restarted rendering")
+        verify_installed_apk()
         if command("uninstall", PACKAGE) != "Success":
             raise ReleaseGateError("Prototype uninstall failed")
         installed = False
@@ -355,12 +410,21 @@ def run_smoke(apk, arm64_apk, sha, output_dir, avd, expected_build):
             "executed_abi": "x86_64", "arm64_runtime_verified": False,
             "checks": {name: True for name in ("install", "launch", "actual_ui_clicks", "gecko_roundtrip",
                        "jni_native_pixels", "browser_pixel_hash", "canvas_pixel_hash", "full_pixel_oracle",
-                       "repeat_identical_bytes", "unsupported_scene_rejected", "installed_apk_bytes", "uninstall")},
+                       "repeat_identical_bytes", "unsupported_scene_rejected", "controlled_activity_restart",
+                       "installed_apk_before_restart", "installed_apk_bytes", "uninstall")},
+            "restart": {"scope": "healthy controlled Activity.recreate via observed native UI button",
+                        "fault_injection": False, "same_process": True, "previous_receipts_cleared": True,
+                        "request_id": restart_record["request_id"],
+                        "native_invocations": restart_record["native_invocations"],
+                        "rgba_sha256": restart_record["rgba_sha256"]},
             "observations": {"activity_total_time_ms": int(total.group(1)), "bridge_ready_wall_ms": ready_ms,
                              "total_pss_kib": total_pss_kib,
-                             "native_render_ns": [record["native_render_ns"] for record in records]},
+                             "native_render_ns": [record["native_render_ns"] for record in records],
+                             "restart_ready_wall_ms": restart_ready_ms,
+                             "restarted_native_render_ns": restart_record["native_render_ns"]},
             "rgba_sha256": verify_pixels(frames[0]),
             "scope": "Real GeckoView roundtrip and fixed native CPU scene on x86_64 emulator; ARM64 built only. "
+                     "Includes a healthy controlled Activity restart in the same process; no fault injection. "
                      "No browser GPU backend replacement, device benchmark, or production-signed release.",
         }
         write_json(output / "geckoview-emulator-smoke.json", receipt)

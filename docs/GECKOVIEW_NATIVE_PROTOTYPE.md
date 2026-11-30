@@ -37,10 +37,24 @@ WebGPU, compositor, or platform GPU drivers.
    pixel file before atomically publishing the JSON receipt as its commit
    marker. An absent receipt is not success.
 
+The bridge deadline is disarmed after a valid acknowledgement, before
+persistence starts. A completed file write and its later Android UI update
+are separate events; the harness waits a bounded time for the actual expected
+UI status after reading a receipt. A failure or deadline still rejects the run.
+
 The **Abweisung prüfen** button sends an unsupported scene through the same
 bridge. Java rejects it before dispatching to JNI. Its receipt records the
 unchanged native invocation count and requires a real browser acknowledgement;
 it has no pixel file. There is no fallback image or synthetic success path.
+
+**Diagnose neu starten** explicitly recreates the Activity after a completed
+request or a terminal error. It does not depend on Android destroying an
+Activity when the user presses Back. The previous session, port, callbacks,
+and worker are closed; the one-per-process GeckoRuntime is reused. The new
+Activity clears old private receipts and starts its request/invocation counts
+at zero. The first terminal error is preserved until this explicit restart.
+The dynamic native status uses a resource ID for automation, leaving its text
+available to accessibility services.
 
 The app permits at most 32 requests per activity lifetime. Diagnostic receipts
 are private app files and are cleared when the activity starts. This is a
@@ -92,6 +106,11 @@ directories are excluded; unknown sources are not. Commit a change before
 building its revision-bound artifact. A dirty build cannot claim clean
 revision provenance.
 
+The repository's scoped LF attributes preserve the actual committed text
+bytes even in a Windows checkout using `core.autocrlf=true`. Binary assets are
+excluded by Git's text auto-detection. The identity verifier still compares
+raw bytes; it does not normalize a changed source into an accepted hash.
+
 The asset contains the commit SHA, exact GeckoView version, and the sorted
 `{path, bytes, sha256}` manifest of these five native inputs:
 
@@ -136,6 +155,9 @@ UIAutomator output, taps their observed bounds, and verifies:
   identity;
 - unsupported `reject-3`, browser acknowledgement, native count still 2, and
   absence of `reject-3.rgba`;
+- a controlled Activity restart, removal of the prior private receipts, and
+  a new actual `render-1` with invocation count 1 and the same independent
+  pixel oracle; original receipts are exported before the restart;
 - process liveness, installed APK bytes, successful uninstall, and emulator
   ownership/cleanup.
 

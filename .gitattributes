@@ -1,3 +1,10 @@
+# Preserve committed source bytes for the GeckoView build identity on every host.
+# Auto detection leaves binary assets unchanged within these source trees.
+android/geckoview-prototype/** text=auto eol=lf
+native/raster/** text=auto eol=lf
+native/symbolic/** text=auto eol=lf
+tools/geckoview_build_identity.py text eol=lf
+
 # Keep hash-admitted native headers identical in Windows/CRLF checkouts.
 native/symbolic/*.hpp text eol=lf
 software_gpu/tests/fixtures/workrooms-baseline-87ff.hpp text eol=lf

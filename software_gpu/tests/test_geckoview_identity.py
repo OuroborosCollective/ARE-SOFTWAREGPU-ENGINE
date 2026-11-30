@@ -39,7 +39,8 @@ class GeckoViewIdentityTests(unittest.TestCase):
     def write(self, relative, contents):
         path = self.root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(contents, encoding="utf-8")
+        # Canonical fixture bytes must not depend on the host's newline default.
+        path.write_bytes(contents.encode("utf-8"))
         return path
 
     def commit(self, message):
@@ -84,6 +85,37 @@ class GeckoViewIdentityTests(unittest.TestCase):
         second = self.cli(self.sha, output)
         self.assertEqual(0, second.returncode, second.stderr)
         self.assertEqual(data, output.read_bytes())
+
+    def test_real_crlf_clone_uses_product_lf_policy_and_preserves_binary_assets(self):
+        self.write(".gitattributes", (identity.ROOT / ".gitattributes").read_text(encoding="utf-8"))
+        self.write("native/symbolic/extra-source.cpp", "source outside the existing header-only rule\n")
+        self.write("outside-policy.txt", "Git must convert this control file\n")
+        binary_name = f"{identity.PROTOTYPE}/src/main/assets/fixture.bin"
+        binary = b"\x00binary asset\r\nunchanged\n"
+        (self.root / binary_name).write_bytes(binary)
+        revision = self.commit("Apply the actual product line-ending policy")
+        expected = identity.build_identity(revision, self.root)
+
+        with tempfile.TemporaryDirectory(prefix="are-geckoview-crlf-clone-") as temporary:
+            clone = Path(temporary) / "checkout"
+            subprocess.run(
+                ["git", "clone", "--quiet", "--config", "core.autocrlf=true", str(self.root), str(clone)],
+                capture_output=True, check=True,
+            )
+            status = subprocess.check_output(["git", "-C", str(clone), "status", "--porcelain"])
+            self.assertEqual(b"", status)
+            self.assertEqual(b"Git must convert this control file\r\n", (clone / "outside-policy.txt").read_bytes())
+            self.assertEqual(binary, (clone / binary_name).read_bytes())
+            sources = self.git("ls-files", "--", *identity.SOURCE_SCOPES).splitlines()
+            for relative in sources:
+                with self.subTest(relative=relative):
+                    self.assertEqual((self.root / relative).read_bytes(), (clone / relative).read_bytes())
+            self.assertEqual(expected, identity.build_identity(revision, clone))
+            self.assertEqual(identity.native_fingerprint(self.root), identity.native_fingerprint(clone))
+
+            (clone / self.extension).write_bytes(b"real source modification\n")
+            with self.assertRaisesRegex(identity.BuildIdentityError, "dirty"):
+                identity.build_identity(revision, clone)
 
     def test_mismatched_and_invalid_revisions_are_rejected(self):
         for sha in ("0" * 40, self.sha[:-1], self.sha.upper(), "refs/heads/main", "g" * 40):

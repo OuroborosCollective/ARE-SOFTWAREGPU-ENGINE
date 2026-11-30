@@ -12,6 +12,9 @@ on 2026-11-30. Its
 [PR test merge also passed](https://github.com/OuroborosCollective/ARE-SOFTWAREGPU-ENGINE/actions/runs/46470732420).
 These are records of those exact revisions; a later commit's execution must
 be assessed from its own workflow and embedded source identity.
+The later review corrections add a controlled Activity-restart check and
+bounded UI-status waiting. The archived run below predates those additions;
+it is not relabeled as evidence for their execution.
 
 The [verbatim runtime receipt](../../evidence/geckoview-native-995419a3/geckoview-emulator-smoke.json),
 [build identity](../../evidence/geckoview-native-995419a3/build-identity.json),
