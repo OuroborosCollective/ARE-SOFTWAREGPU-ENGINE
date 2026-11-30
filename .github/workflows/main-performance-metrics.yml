@@ -47,7 +47,7 @@ jobs:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           HOTPATH_REPORT: ${{ runner.temp }}/main-performance/shader-hotpaths.json
           FRAME_REPORT: ${{ runner.temp }}/main-performance/shader-frames.json
-          GITHUB_STEP_SUMMARY: ${{ runner.temp }}/main-performance/summary.md
+          SUMMARY_REPORT: ${{ runner.temp }}/main-performance/summary.md
         run: |
           python - <<'PY'
           import hashlib
@@ -137,7 +137,10 @@ jobs:
               "These benchmarks compare the documented reference/current implementations within this source revision; they do not impose an absolute timing cutoff because hosted CPU timing is noisy.",
               "",
           ]
-          Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text("\n".join(lines))
+          summary = "\n".join(lines)
+          Path(os.environ["SUMMARY_REPORT"]).write_text(summary)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
+              stream.write(summary)
           print("PERFORMANCE_RECEIPTS_VALID", expected, checksum, frames["sha256"])
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
