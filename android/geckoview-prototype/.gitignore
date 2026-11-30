@@ -1,0 +1,6 @@
+/.gradle/
+/.kotlin/
+/.cxx/
+/.externalNativeBuild/
+/build/
+/local.properties

@@ -1,0 +1,27 @@
+:root { color-scheme: dark; font: 16px/1.5 system-ui, sans-serif; background: #10151b; color: #edf3f6; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { width: min(100%, 48rem); margin: 0 auto; padding: 1.5rem 1rem 2rem; }
+.eyebrow { color: #a7b8c8; font-size: .72rem; font-weight: 700; letter-spacing: .14em; margin: 0 0 .6rem; }
+h1 { font-size: clamp(1.7rem, 6vw, 2.4rem); line-height: 1.15; letter-spacing: -.035em; margin: 0; }
+.intro { color: #bccbd6; margin: .85rem 0 1.5rem; max-width: 38rem; }
+.panel { padding: 1.1rem; border: 1px solid #33414d; border-radius: 1rem; background: #172029; margin-top: 1rem; }
+.panel-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; }
+h2 { margin: 0; font-size: 1rem; letter-spacing: -.015em; }
+.badge { color: #b9c9d5; border: 1px solid #415360; padding: .2rem .5rem; border-radius: 2rem; font-size: .72rem; white-space: nowrap; }
+#status { min-height: 3em; margin: .9rem 0; color: #cfdae3; font-size: .92rem; }
+#status[data-state="verified"] { color: #a4e1c2; }
+#status[data-state="error"] { color: #ffb9b0; }
+figure { margin: 0; }
+.frame-stage { display: grid; place-items: center; min-height: 16rem; padding: .5rem; border: 1px solid #34434d; border-radius: .65rem; background: #0b1015; overflow: hidden; }
+#placeholder { max-width: 17rem; padding: 1rem; color: #a9b8c3; text-align: center; font-size: .9rem; }
+canvas { width: min(100%, 16rem); aspect-ratio: 1; image-rendering: pixelated; background: #000; }
+[hidden] { display: none !important; }
+figcaption { color: #b1c1cd; margin-top: .7rem; font-size: .78rem; }
+.metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .9rem; margin: 1.3rem 0 .2rem; }
+dt { color: #a5b7c5; font-size: .73rem; }
+dd { margin: .1rem 0 0; font-variant-numeric: tabular-nums; font-size: .92rem; overflow-wrap: anywhere; }
+.muted { color: #b1c1cd; font-size: .85rem; }
+pre { margin: 1rem 0 0; padding: .9rem; background: #0e151c; border-radius: .5rem; color: #c4d6e4; white-space: pre-wrap; overflow-wrap: anywhere; font: .72rem/1.65 ui-monospace, monospace; }
+footer { margin-top: 1.4rem; color: #96aab9; font-size: .73rem; }
+@media (min-width: 36rem) { main { padding: 2rem; } .panel { padding: 1.5rem; } .metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); } }

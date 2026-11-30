@@ -1,0 +1,13 @@
+{
+  "manifest_version": 2,
+  "name": "ARE GeckoView Native Diagnostics",
+  "version": "0.1.0",
+  "description": "Prüft die feste native CPU-Szene in der lokalen GeckoView-App.",
+  "browser_specific_settings": {
+    "gecko": { "id": "are-gecko-prototype@ouroboroscollective.org" }
+  },
+  "permissions": ["nativeMessaging", "geckoViewAddons"],
+  "background": { "page": "background.html", "persistent": true },
+  "options_ui": { "page": "diagnostics.html", "open_in_tab": true },
+  "content_security_policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+}
