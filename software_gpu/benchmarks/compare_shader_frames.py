@@ -27,6 +27,7 @@ ROOT=Path(__file__).resolve().parents[2]
 SCENES=(("large-surfaces",8,.8),("small-triangles",160,.05))
 MODES=("tiles-scalar","plan-batch")
 SOURCES=("software_gpu/benchmarks/compare_shader_frames.py",
+         "software_gpu/benchmarks/compare_tile_backends.py",
          "software_gpu/graphics/batch_shader.py",
          "software_gpu/graphics/rasterizer.py",
          "software_gpu/graphics/tile_backend.py",

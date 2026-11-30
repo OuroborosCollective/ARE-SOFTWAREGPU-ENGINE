@@ -47,6 +47,7 @@ class FullFrameShaderImpactContracts(unittest.TestCase):
                     self.assertGreater(result["min_batch_fragment_samples"],0)
 
     def test_report_contract_blocks_timing_tamper_or_incomplete_pairs(self):
+        self.assertIn("software_gpu/benchmarks/compare_tile_backends.py", SOURCES)
         pair1={"order":["previous","current"],"previous_ms":1.,
                "current_ms":.75,
                "hashes":{"rgba_sha256":"a"*64,"depth_sha256":"b"*64}}
