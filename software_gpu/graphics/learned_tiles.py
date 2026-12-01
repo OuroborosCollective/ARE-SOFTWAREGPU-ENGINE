@@ -74,8 +74,18 @@ def measured_draw(renderer, triangles, shader, prepared_bins):
                     tile=renderer.tile_size, workers=renderer.num_threads)
     if variant is None:
         def observe(_):
+            if (renderer.coordinate_refiner is not None and triangles and type(fb) is Framebuffer
+                    and renderer.plan_policy is None):
+                from .plan_refinement import pure_color, refined_plan_draw
+                if pure_color(shader):
+                    return refined_plan_draw(renderer, triangles, shader, prepared_bins,
+                                             _bbox_bucket(triangles, fb.width, fb.height))
             renderer._draw_prepared(triangles, shader, prepared_bins)
-        _, receipt = renderer.local_learner.execute(key, observe)
+            return None
+
+        detail, receipt = renderer.local_learner.execute(key, observe)
+        if detail is not None:
+            receipt["refinement"] = detail
         return receipt
 
     def run(alternative):

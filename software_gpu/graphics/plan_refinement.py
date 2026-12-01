@@ -1,0 +1,64 @@
+"""Numerical scheduling thresholds for ARE's existing, byte-equivalent CPU plan."""
+from dataclasses import replace
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+
+from ..learning import bucket, implementation_id, scope_key
+from .. import refinement
+from .batch_shader import VertexColorShader, _NATIVE_VERTEX_COLOR_METHODS, _VERTEX_COLOR_BATCH
+from .surface_plan import DEFAULT_PLAN_POLICY
+from .tile_backend import rasterize_tiles
+
+
+PLAN_LEVELS = {"scan_min_samples": (32, 64, 128, 256, 257),
+               "batch_min_samples": (1, 2, 4, 8, 16),
+               "draw_min_bbox_samples_per_triangle": (16, 32, 64, 128, 256)}
+
+
+def pure_color(shader):
+    return (type(shader) is VertexColorShader
+            and getattr(shader.vertex_shader, "__func__", None) is _NATIVE_VERTEX_COLOR_METHODS[0]
+            and getattr(shader.fragment_shader, "__func__", None) is _NATIVE_VERTEX_COLOR_METHODS[1]
+            and getattr(shader.fragment_shader_batch, "__func__", None) is _VERTEX_COLOR_BATCH
+            and getattr(shader.batch_fragment_equivalent_to, "__func__", None) is _NATIVE_VERTEX_COLOR_METHODS[1])
+
+
+@lru_cache(maxsize=1)
+def source_id():
+    root = Path(__file__).parent
+    return implementation_id(__file__, refinement.__file__, *(root / name for name in
+                             ("rasterizer.py", "learned_tiles.py", "surface_plan.py", "tile_backend.py",
+                              "framebuffer.py", "shader.py", "geometry.py", "batch_shader.py",
+                              "preparation_cache.py")))
+
+
+def refined_plan_draw(renderer, triangles, shader, bins, bbox):
+    from .learned_tiles import fingerprint
+
+    fb = renderer.fb
+    levels = dict(PLAN_LEVELS)
+    if bins is not None:
+        # Cached features are tied to the scan threshold used at setup.
+        del levels["scan_min_samples"]
+    defaults = {k: getattr(DEFAULT_PLAN_POLICY, k) for k in levels}
+    scope = scope_key(stage="surface-plan-refinement", backend=renderer.backend, source=source_id(),
+                      numpy=np.__version__, width=fb.width, height=fb.height, tile=renderer.tile_size,
+                      workers=renderer.num_threads, triangles=bucket(len(triangles)), bbox=bbox,
+                      prepared=bins is not None)
+
+    def paint(target, settings):
+        plan = rasterize_tiles(target, triangles, shader, renderer.tile_size, renderer.executor,
+                               renderer.num_threads, planned=True, prepared_bins=bins,
+                               plan_policy=replace(DEFAULT_PLAN_POLICY, **settings))
+        return target, plan
+
+    result, receipt = renderer.coordinate_refiner.run(
+        scope, defaults, levels, lambda s: paint(fb.copy(), s),
+        lambda output: fingerprint(output[0]), single=lambda s: paint(fb, s))
+    drawn, renderer.last_plan_receipt = result
+    if drawn is not fb:
+        np.copyto(fb.color_buffer, drawn.color_buffer)
+        np.copyto(fb.depth_buffer, drawn.depth_buffer)
+    return receipt

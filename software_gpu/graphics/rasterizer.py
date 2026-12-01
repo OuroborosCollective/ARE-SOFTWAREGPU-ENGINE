@@ -50,6 +50,10 @@ class SoftwareRasterizer:
             if backend != "tiles-plan" or not isinstance(plan_policy, SurfacePlanPolicy):
                 raise ValueError("plan_policy requires tiles-plan and SurfacePlanPolicy")
         self.local_learner = configured_learner()
+        self.coordinate_refiner = None
+        if self.local_learner is not None and backend == "tiles-plan":
+            from ..refinement import CoordinateRefiner
+            self.coordinate_refiner = CoordinateRefiner(self.local_learner)
         self.last_learning_receipt = None
         self.fb = framebuffer
         self.tile_size = tile_size

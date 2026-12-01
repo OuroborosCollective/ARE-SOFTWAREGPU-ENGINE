@@ -3,15 +3,20 @@
 A session has a fixed viewport and single worker. Supply ordered (vertices,
 faces, shader) tuples. Input arrays must remain stable during render(), as in
 SoftwareRasterizer. A returned framebuffer belongs to the caller. Only known
-pure vertex-color draws can reuse previous work. Other shaders and active
-learning follow the ordinary draw path so their effects remain observable.
+pure vertex-color draws can reuse previous work. Active local learning probes
+one private, equivalent setting at a time. Stateful draws execute once.
 """
 from collections import defaultdict
 from dataclasses import dataclass, replace
+from functools import lru_cache
+import hashlib
 
 import numpy as np
 
-from software_gpu.graphics.deferred_visibility import validate_deferred_shader
+from software_gpu.learning import bucket, implementation_id, scope_key
+from software_gpu.refinement import CoordinateRefiner
+from software_gpu.graphics.plan_refinement import PLAN_LEVELS, pure_color, source_id
+from software_gpu.graphics.surface_plan import BATCH_FIRST_POLICY, DEFAULT_PLAN_POLICY
 from software_gpu.graphics.framebuffer import Framebuffer
 from software_gpu.graphics.preparation_cache import input_key
 from software_gpu.graphics.rasterizer import SoftwareRasterizer
@@ -50,7 +55,7 @@ class OpaqueParticle:
             raise ValueError("particle depth must be finite and in [0, 1]")
         object.__setattr__(self, "depth", np.float32(self.depth))
 
-    def draw(self, fb):
+    def draw(self, fb, *, packed=False):
         left, top = self.x-self.radius, self.y-self.radius
         x0, y0 = max(0, left), max(0, top)
         x1, y1 = min(fb.width, self.x+self.radius+1), min(fb.height, self.y+self.radius+1)
@@ -60,7 +65,57 @@ class OpaqueParticle:
         coverage = _DISKS[self.radius][y0-top:y1-top, x0-left:x1-left]
         visible = coverage & (self.depth < depth)
         depth[visible] = self.depth
-        fb.color_buffer[y0:y1, x0:x1][visible] = self.rgba
+        color = fb.color_buffer[y0:y1, x0:x1]
+        if packed:
+            color.view(np.uint32)[..., 0][visible] = np.frombuffer(bytes(self.rgba), np.uint32)[0]
+        else:
+            color[visible] = self.rgba
+
+
+@lru_cache(maxsize=1)
+def _implementation():
+    return source_id() + implementation_id(__file__)
+
+
+def _copy_tiles(target, saved, clean, size, span):
+    index = 0
+    while index < len(clean):
+        y, first = clean[index]
+        end = first + 1
+        index += 1
+        while end - first < span and index < len(clean) and clean[index] == (y, end):
+            end += 1
+            index += 1
+        region = (slice(y*size, (y+1)*size), slice(first*size, end*size))
+        target.color_buffer[region] = saved.color_buffer[region]
+        target.depth_buffer[region] = saved.depth_buffer[region]
+
+
+def _batch_subset(bins, policy):
+    # Planner counters must describe only the selected tile/triangle pairs.
+    # BATCH_FIRST_POLICY bypasses corner scans for every admissible rectangle.
+    area = pairs = 0
+    size = bins.tile_size
+    for (ty, tx), candidates in bins.tasks:
+        left, top = tx*size, ty*size
+        pairs += len(candidates)
+        for _, x0, x1, y0, y1 in candidates:
+            width = min(left+size-1, x1) - max(left, x0) + 1
+            height = min(top+size-1, y1) - max(top, y0) + 1
+            area += width * height
+    return replace(bins, scan_min_samples=policy.scan_min_samples, bbox_samples=area,
+                   binned_pairs=pairs, small_pairs=pairs)
+
+
+def _fingerprint(result):
+    # A particle can hide a wrong mesh pixel now and expose it next frame.
+    # Compare both the presented buffers and the reusable pre-particle state.
+    image, mesh = result
+    digest = hashlib.sha256()
+    for fb in (image, mesh):
+        digest.update(memoryview(fb.color_buffer))
+        digest.update(memoryview(fb.depth_buffer))
+    return digest.hexdigest()
 
 
 class LayeredFrameRenderer:
@@ -72,6 +127,8 @@ class LayeredFrameRenderer:
         self._renderer = SoftwareRasterizer(Framebuffer(width, height), tile_size=tile_size,
                                             num_threads=1, backend="tiles",
                                             preparation_cache_bytes=8 << 20, preparation_cache_entries=32)
+        learner = self._renderer.local_learner
+        self._tuner = CoordinateRefiner(learner) if learner is not None else None
         self._width, self._height = width, height
         self._key = None
         self._tiles = {}
@@ -80,23 +137,53 @@ class LayeredFrameRenderer:
     def close(self):
         self._renderer.executor.shutdown(wait=True)
 
-    def _ordinary(self, fb, draws):
+    def _cleared(self, color, depth):
+        fb = Framebuffer(self._width, self._height)
+        fb.clear(*color, depth=depth)
+        return fb
+
+    def _ordinary(self, draws, color, depth, particles):
+        fb = self._cleared(color, depth)
         self._renderer.fb = fb
         for vertices, faces, shader in draws:
             self._renderer.draw_mesh(vertices, faces, shader)
-        return fb, {"route": "ordinary", "rasterized_tiles": None, "reused_tiles": 0}
+        for particle in particles:
+            particle.draw(fb)
+        return fb, {"route": "ordinary", "rasterized_tiles": None, "reused_tiles": 0,
+                    "particle_instances": len(particles)}
+
+    def _prepare_changes(self, draws, keys, clear, size):
+        clean, jobs, dirty = [], [], set()
+        prepared = []
+        signatures = defaultdict(list)
+        pairs = 0
+        for key, (vertices, faces, shader) in zip(keys, draws):
+            packet, receipt = self._renderer.preparation_cache.prepare(
+                vertices, faces, shader, self._width, self._height, size)
+            pairs += sum(len(items) for _, items in packet.bins.tasks)
+            if receipt["status"] == "bypass" or pairs > 65536:
+                return None
+            prepared.append((packet, shader))
+            for coordinate, _ in packet.bins.tasks:
+                signatures[coordinate].append(key)
+        previous = self._tiles if self._key is not None and clear == self._key[0] else {}
+        for coordinate, contributors in signatures.items():
+            if contributors == previous.get(coordinate):
+                clean.append(coordinate)
+            else:
+                dirty.add(coordinate)
+        clean.sort()
+        for packet, shader in prepared:
+            tasks = tuple(task for task in packet.bins.tasks if task[0] in dirty)
+            if tasks:
+                whole = len(tasks) == len(packet.bins.tasks)
+                jobs.append((packet, shader, None if whole else replace(packet.bins, tasks=tasks)))
+        return signatures, dirty, clean, jobs
 
     def render(self, draws, color=(20, 25, 35, 255), depth=1.0, *, particles=()):
         """Start from an explicit clear and return a new (framebuffer, counters)."""
         if type(particles) not in (tuple, list) or any(type(p) is not OpaqueParticle for p in particles):
             raise TypeError("particles must be an ordered sequence of opaque disks")
-        fb, counters = self._render_meshes(draws, color, depth)
-        for particle in particles:
-            particle.draw(fb)
-        counters["particle_instances"] = len(particles)
-        return fb, counters
-
-    def _render_meshes(self, draws, color, depth):
         if type(draws) not in (tuple, list):
             raise TypeError("draws must be an ordered list or tuple")
         color = tuple(color)
@@ -105,63 +192,85 @@ class LayeredFrameRenderer:
         depth = np.float32(depth)
         if not np.isfinite(depth) or not 0 <= depth <= 1:
             raise ValueError("clear depth must be finite and in [0, 1]")
-        fb = Framebuffer(self._width, self._height)
-        fb.clear(*color, depth=depth)
-        renderer = self._renderer
-        size = renderer.tile_size
-        if renderer.local_learner is not None or len(draws) > 64:
-            return self._ordinary(fb, draws)
+        size = self._renderer.tile_size
+        if len(draws) > 64:
+            return self._ordinary(draws, color, depth, particles)
         keys = []
         for vertices, faces, shader in draws:
-            try:
-                validate_deferred_shader(shader)
-            except ValueError:
-                return self._ordinary(fb, draws)
+            if not pure_color(shader):
+                return self._ordinary(draws, color, depth, particles)
             key, _ = input_key(vertices, faces, shader, self._width, self._height, size, None)
             if key is None:
-                return self._ordinary(fb, draws)
+                return self._ordinary(draws, color, depth, particles)
             keys.append(key)
         clear = color, depth.tobytes()
         frame_key = clear, tuple(keys)
-        if frame_key == self._key:
-            fb.color_buffer[:] = self._saved[0]
-            fb.depth_buffer[:] = self._saved[1]
-            return fb, {"route": "frame", "rasterized_tiles": 0, "reused_tiles": len(self._tiles)}
+        hit = frame_key == self._key
+        if hit:
+            signatures, dirty, clean, jobs = self._tiles, set(), [], []
+        else:
+            changes = self._prepare_changes(draws, keys, clear, size)
+            if changes is None:
+                return self._ordinary(draws, color, depth, particles)
+            signatures, dirty, clean, jobs = changes
 
-        prepared = []
-        signatures = defaultdict(list)
-        pairs = 0
-        for key, (vertices, faces, shader) in zip(keys, draws):
-            packet, receipt = renderer.preparation_cache.prepare(
-                vertices, faces, shader, self._width, self._height, size)
-            pairs += sum(len(items) for _, items in packet.bins.tasks)
-            if receipt["status"] == "bypass" or pairs > 65536:
-                return self._ordinary(fb, draws)
-            prepared.append((packet, shader))
-            for coordinate, _ in packet.bins.tasks:
-                signatures[coordinate].append(key)
+        def execute(settings):
+            saved = self._saved
+            if hit and settings.get("direct_copy"):
+                image = saved.copy()
+            else:
+                image = self._cleared(color, depth)
+                if hit:
+                    np.copyto(image.color_buffer, saved.color_buffer)
+                    np.copyto(image.depth_buffer, saved.depth_buffer)
+                else:
+                    _copy_tiles(image, saved, clean, size, settings.get("copy_span", 1))
+                    thresholds = {k: settings[k] for k in PLAN_LEVELS if k in settings}
+                    policy = replace(DEFAULT_PLAN_POLICY, **thresholds) if thresholds else DEFAULT_PLAN_POLICY
+                    for packet, shader, subset in jobs:
+                        planned = subset is None
+                        job_policy = policy
+                        if subset is not None and settings.get("partial_batch"):
+                            job_policy = replace(BATCH_FIRST_POLICY, draw_min_bbox_samples_per_triangle=0,
+                                                 batch_min_samples=policy.batch_min_samples)
+                            subset = _batch_subset(subset, job_policy)
+                            planned = True
+                        rasterize_tiles(image, packet.triangles, shader, size, self._renderer.executor, 1,
+                                        planned=planned, plan_policy=job_policy, prepared_bins=subset)
+                    saved = image.copy()
+            packed = bool(settings.get("packed_disks"))
+            for particle in particles:
+                particle.draw(image, packed=packed)
+            return image, saved
 
-        previous = self._tiles if self._key is not None and clear == self._key[0] else {}
-        dirty = set()
-        for coordinate, contributors in signatures.items():
-            if contributors != previous.get(coordinate):
-                dirty.add(coordinate)
-                continue
-            ty, tx = coordinate
-            tile = (slice(ty*size, (ty+1)*size), slice(tx*size, (tx+1)*size))
-            fb.color_buffer[tile] = self._saved[0][tile]
-            fb.depth_buffer[tile] = self._saved[1][tile]
-        # Tiles vacated by moving or removed geometry already contain the new clear.
-        for packet, shader in prepared:
-            tasks = tuple(task for task in packet.bins.tasks if task[0] in dirty)
-            if tasks and len(tasks) == len(packet.bins.tasks):
-                # The full draw can use ARE's existing coverage and batch planner.
-                rasterize_tiles(fb, packet.triangles, shader, size, renderer.executor, 1, planned=True)
-            elif tasks:
-                rasterize_tiles(fb, packet.triangles, shader, size, renderer.executor, 1,
-                                prepared_bins=replace(packet.bins, tasks=tasks))
-
-        saved = fb.color_buffer.copy(), fb.depth_buffer.copy()
-        self._key, self._tiles, self._saved = frame_key, dict(signatures), saved
-        return fb, {"route": "tiles", "rasterized_tiles": len(dirty),
-                    "reused_tiles": len(signatures) - len(dirty)}
+        reused = len(self._tiles) if hit else len(clean)
+        route = "frame" if hit else "tiles"
+        counters = dict(route=route, rasterized_tiles=len(dirty), reused_tiles=reused,
+                        particle_instances=len(particles))
+        levels = {}
+        if self._tuner is not None:
+            if hit:
+                levels["direct_copy"] = (0, 1)
+            if any(subset is not None for _, _, subset in jobs):
+                levels["partial_batch"] = (0, 1)
+                levels["batch_min_samples"] = PLAN_LEVELS["batch_min_samples"]
+            if len(clean) > 1:
+                levels["copy_span"] = (1, 2, 3, 4, 8)
+            if any(subset is None for _, _, subset in jobs):
+                levels.update(PLAN_LEVELS)
+            if particles:
+                levels["packed_disks"] = (0, 1)
+        if levels:
+            defaults = {k: getattr(DEFAULT_PLAN_POLICY, k, 1 if k == "copy_span" else 0) for k in levels}
+            scope = scope_key(stage="layered-frame", implementation=_implementation(), numpy=np.__version__,
+                              width=self._width, height=self._height, tile=size, route=route, axes=list(levels),
+                              cold=self._key is None, triangles=bucket(sum(len(p.triangles) for p, _, _ in jobs)),
+                              draws=bucket(len(draws)), dirty=bucket(len(dirty)), reused=bucket(reused),
+                              particles=bucket(len(particles)), radius=bucket(max((p.radius for p in particles), default=0)))
+            result, counters["refinement"] = self._tuner.run(scope, defaults, levels, execute, _fingerprint)
+        else:
+            result = execute({})
+        image, saved = result
+        if not hit:
+            self._key, self._tiles, self._saved = frame_key, dict(signatures), saved
+        return image, counters

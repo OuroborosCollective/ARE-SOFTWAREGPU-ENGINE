@@ -248,7 +248,7 @@ def configured_learner():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["enable", "status", "dataset"])
+    parser.add_argument("action", choices=["enable", "status", "dataset", "refinements"])
     parser.add_argument("--db", type=Path)
     parser.add_argument("--limit", type=int, default=50, help="Maximum number of recent dataset rows")
     args = parser.parse_args(argv)
@@ -260,6 +260,9 @@ def main(argv=None):
     if args.action == "dataset":
         for sample in learner.samples(args.limit):
             print(json.dumps(sample, sort_keys=True))
+    elif args.action == "refinements":
+        from .refinement import read_profiles
+        print(json.dumps(read_profiles(learner), indent=2))
     else:
         print(json.dumps({"database": str(learner.path), "profiles": learner.status()}, indent=2))
 
