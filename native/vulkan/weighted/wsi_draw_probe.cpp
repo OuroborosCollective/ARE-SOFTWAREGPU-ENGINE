@@ -232,6 +232,7 @@ static void run(const std::string& dir, const std::string& output, bool alternat
     gi.pDepthStencilState=&ds; gi.pColorBlendState=&bs; gi.layout=layout; gi.renderPass=pass;
     VkPipeline pipeline{};
     CHECK(vkCreateGraphicsPipelines(device,VK_NULL_HANDLE,1,&gi,nullptr,&pipeline));
+    vkDestroyPipelineLayout(device,layout,nullptr);
 
     VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     VkCommandPool pool{};
@@ -327,7 +328,6 @@ static void run(const std::string& dir, const std::string& output, bool alternat
     vkDestroyFence(device,resizeFence,nullptr);
     vkDestroyCommandPool(device,pool,nullptr);
     vkDestroyPipeline(device,pipeline,nullptr);
-    vkDestroyPipelineLayout(device,layout,nullptr);
     vkDestroyFramebuffer(device,fb,nullptr);
     vkDestroyRenderPass(device,pass,nullptr);
     for (int i=0;i<2;++i) {

@@ -11,11 +11,11 @@ Instrumentation in an isolated uncommitted diagnostic-only clone recorded:
   VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, flags=0, exclusive sharing, pNext=false.
 - After implementing this exact storage-and-draw contract, Unity attempts
   8,388,608 bytes, usage 0x10 = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
-  the latter is genuinely unsupported by this ICD.
+  the indexed-only revision rejected the latter usage.
 
-This is NOT a system-RAM-out-of-memory event. The ARE driver returns
-VK_ERROR_FEATURE_NOT_PRESENT (-8) for the unsupported uniform usage.
-No Unity frame is yet rendered.
+The indexed-only revision returned VK_ERROR_FEATURE_NOT_PRESENT (-8) for
+the uniform usage. The current driver admits an 8 MiB uniform buffer.
+Unity frame output on this revision still requires a separate Player run.
 
 ## Implemented and independently verified
 
@@ -47,7 +47,11 @@ real device ownership and bounded capacity. `vkUpdateDescriptorSets` stores
 the owned buffer handle, offset and range only after validating uniform usage,
 memory binding, alignment and bounds; `vkCmdBindDescriptorSets` and pipeline
 layouts enforce set-layout compatibility. Descriptor allocation/freeing is
-covered by the same fail-closed object lifecycle. This slice deliberately does
+covered by the same fail-closed object lifecycle. Pool reset restores both
+budgets, failed multi-set allocations clear all output handles, and descriptor
+copies follow writes in API order. The two build-bound shaders access no
+descriptors. They can draw with an unused set layout after pipeline creation
+even when the application releases the original layout. This slice deliberately does
 not claim that the current CPU shader path reads descriptor contents or that
 Unity frame output is correct.
 

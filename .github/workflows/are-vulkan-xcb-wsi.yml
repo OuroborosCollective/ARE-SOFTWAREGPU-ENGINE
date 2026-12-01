@@ -89,6 +89,8 @@ jobs:
           grep -q ARE_VK_SAMPLER_REAL_CREATE_DESTROY_PASS evidence-local/real-vulkan-xcb/sampler.stdout
           sha256sum native/vulkan/weighted/sampler_probe.cpp software_gpu/drivers/weighted_icd.py evidence-local/real-vulkan-xcb/icd/libare_weighted.so evidence-local/real-vulkan-xcb/sampler_probe evidence-local/real-vulkan-xcb/sampler.stdout > evidence-local/real-vulkan-xcb/sampler.sha256
       - name: Real Vulkan descriptor and uniform-buffer contract admission
+        env:
+          ARE_DESCRIPTOR_TEST_ICD: evidence-local/real-vulkan-xcb/icd/libare_weighted.so
         run: |
           set -euo pipefail
           python -m unittest software_gpu.tests.test_vulkan_buffer_contract -v
