@@ -37,8 +37,19 @@ No Unity frame is yet rendered.
   exactly the same triangle and colors as
   the established direct VkCmdDraw path.
 - A deliberately invalid VkIndexType causes a genuine VkEndCommandBuffer
-  rejection (VK_ERROR_FEATURE_NOT_PRESENT); this is checked as part of
-  the native client before reporting its positive marker.
+  rejection (VK_ERROR_FEATURE_NOT_PRESENT); this is checked as part of the
+  native client before reporting its positive marker.
+
+The focused descriptor prerequisite slice is now implemented in the Python
+ICD: one descriptor-set slot is advertised, layouts accept only single-count
+`VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER` bindings, and pools, sets and layouts have
+real device ownership and bounded capacity. `vkUpdateDescriptorSets` stores
+the owned buffer handle, offset and range only after validating uniform usage,
+memory binding, alignment and bounds; `vkCmdBindDescriptorSets` and pipeline
+layouts enforce set-layout compatibility. Descriptor allocation/freeing is
+covered by the same fail-closed object lifecycle. This slice deliberately does
+not claim that the current CPU shader path reads descriptor contents or that
+Unity frame output is correct.
 
 VPS baseline direct/indirect byte-identity observations (not a Unity claim):
 - RGBA A: 23666fc9eba3c4db3a4e5c2da6a365ea656896e000ff4fc2c0a6b181090f64ad
@@ -52,9 +63,9 @@ and must keep the original direct-render acceptance tests intact.
 
 ## Explicitly not implemented, next real prerequisite
 
-- Actual UNIFORM_BUFFER usage 0x10 is blocked until host-coherent storage,
-  descriptor-set ownership/writes, actual shader uniform reads, push/binding
-  validity and real output parity are implemented and measured.
+- Actual shader uniform reads, push-constant support, and real output parity
+  remain unimplemented; descriptor ownership/writes and binding validity alone
+  do not establish Unity 6 Player/Editor support.
 - Indexed Vulkan acceptance does not establish Unity 6 Player/Editor support,
   Zink OpenGL, Unigine Heaven, CTS core conformance or global adapter install.
 - Do not advertise false device limits or API version to sidestep the next

@@ -28,12 +28,22 @@ MAX_SAMPLER_LOD_BIAS = 2.0
 # fullDrawIndexUint32 is not advertised; admit the Vulkan core minimum.
 MAX_DRAW_INDEXED_INDEX_VALUE = 0x00FFFFFF
 MAX_MEMORY = 128 * 1024 * 1024
+SUPPORTED_BUFFER_USAGE = (vk.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+                          vk.VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+                          vk.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)
 RGBA, DEPTH = vk.VK_FORMAT_R8G8B8A8_UNORM, vk.VK_FORMAT_D32_SFLOAT
 ImageSpec = namedtuple("ImageSpec", "width height format size")
 SamplerSpec = namedtuple("SamplerSpec",
     "mag_filter min_filter mipmap_mode address_u address_v address_w "
     "lod_bias max_anisotropy compare_enable compare_op min_lod max_lod "
     "border_color unnormalized")
+DescriptorBindingSpec = namedtuple("DescriptorBindingSpec",
+    "binding descriptor_type descriptor_count stage_flags")
+
+MAX_BOUND_DESCRIPTOR_SETS = 1
+MAX_DESCRIPTOR_BINDINGS = 8
+DESCRIPTOR_STAGE_MASK = (vk.VK_SHADER_STAGE_VERTEX_BIT |
+                          vk.VK_SHADER_STAGE_FRAGMENT_BIT)
 
 
 def require(condition, result=vk.VK_ERROR_FEATURE_NOT_PRESENT):
@@ -72,6 +82,44 @@ def image_spec(info):
             and info.mipLevels == info.arrayLayers == info.samples == 1,
             vk.VK_ERROR_FORMAT_NOT_SUPPORTED)
     return ImageSpec(e.width, e.height, info.format, e.width * e.height * 4)
+
+
+def validate_buffer_usage(usage):
+    """Admit only implemented Vulkan buffer usage bits."""
+    usage = int(usage)
+    require(usage and not usage & ~SUPPORTED_BUFFER_USAGE)
+    return usage
+
+
+def descriptor_set_layout_spec(info):
+    """Validate the deliberately small descriptor-set layout contract."""
+    require(info and info.sType == vk.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO
+            and not info.pNext and not info.flags
+            and 0 < info.bindingCount <= MAX_DESCRIPTOR_BINDINGS)
+    bindings = {}
+    for i in range(info.bindingCount):
+        binding = info.pBindings[i]
+        require(binding.binding >= 0 and binding.binding not in bindings
+                and binding.descriptorType == vk.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+                and binding.descriptorCount == 1
+                and binding.stageFlags and not binding.stageFlags & ~DESCRIPTOR_STAGE_MASK
+                and not binding.pImmutableSamplers)
+        bindings[int(binding.binding)] = DescriptorBindingSpec(
+            int(binding.binding), int(binding.descriptorType),
+            int(binding.descriptorCount), int(binding.stageFlags))
+    return bindings
+
+
+def uniform_descriptor_range(buffer, offset, descriptor_range):
+    """Validate one VkDescriptorBufferInfo against an already-owned buffer."""
+    offset, descriptor_range = int(offset), int(descriptor_range)
+    if descriptor_range == vk.VK_WHOLE_SIZE:
+        descriptor_range = int(buffer.size) - offset
+    require(buffer.kind == "Buffer" and buffer.mem is not None
+            and buffer.usage & vk.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
+            and offset >= 0 and offset % 4 == 0 and descriptor_range > 0
+            and offset + descriptor_range <= buffer.size)
+    return offset, descriptor_range
 
 
 def sampler_spec(p):
@@ -332,7 +380,11 @@ class Driver:
         lim.maxSamplerLodBias = MAX_SAMPLER_LOD_BIAS
         lim.maxDrawIndexedIndexValue = MAX_DRAW_INDEXED_INDEX_VALUE
         lim.maxMemoryAllocationCount = 512
-        lim.maxBoundDescriptorSets = 0
+        lim.maxBoundDescriptorSets = MAX_BOUND_DESCRIPTOR_SETS
+        lim.maxPerStageDescriptorUniformBuffers = MAX_DESCRIPTOR_BINDINGS
+        lim.maxDescriptorSetUniformBuffers = MAX_DESCRIPTOR_BINDINGS
+        lim.minUniformBufferOffsetAlignment = 4
+        lim.maxUniformBufferRange = MAX_MEMORY
         lim.maxVertexInputAttributes = 2
         lim.maxVertexInputBindings = 1
         lim.maxVertexInputBindingStride = 24
@@ -623,12 +675,128 @@ class Driver:
             device.sampler_count -= 1
 
     def vkCreateBuffer(self, dev, p, alloc, out):
-        supported = vk.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | vk.VK_BUFFER_USAGE_INDEX_BUFFER_BIT
-        usage = int(p.usage)
-        require(not alloc and not p.pNext and not p.flags and 0 < p.size <= MAX_MEMORY and usage
-                and not usage & ~supported and
+        usage = validate_buffer_usage(p.usage)
+        require(not alloc and not p.pNext and not p.flags and 0 < p.size <= MAX_MEMORY and
                 p.sharingMode == vk.VK_SHARING_MODE_EXCLUSIVE)
         out[0] = self.new("Buffer", dev, size=int(p.size), usage=usage, mem=None).handle
+
+    def vkCreateDescriptorSetLayout(self, dev, p, alloc, out):
+        require(not alloc and key(dev) in self.objects
+                and self.objects[key(dev)].kind == "Device")
+        bindings = descriptor_set_layout_spec(p)
+        out[0] = self.new("DescriptorSetLayout", dev, bindings=bindings).handle
+
+    def vkDestroyDescriptorSetLayout(self, dev, handle, alloc):
+        require(not alloc and key(dev) in self.objects)
+        if not handle:
+            return
+        layout = self.objects.get(key(handle))
+        require(layout and layout.kind == "DescriptorSetLayout" and layout.parent == key(dev))
+        require(not any(obj.kind == "PipelineLayout" and key(handle) in obj.set_layouts
+                        for obj in self.objects.values()))
+        self.drop(handle)
+
+    def vkCreateDescriptorPool(self, dev, p, alloc, out):
+        require(not alloc and key(dev) in self.objects
+                and self.objects[key(dev)].kind == "Device"
+                and p.sType == vk.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO
+                and not p.pNext
+                and not p.flags & ~vk.VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT
+                and 0 < p.maxSets <= 64
+                and 0 < p.poolSizeCount <= MAX_DESCRIPTOR_BINDINGS)
+        capacities = {}
+        for i in range(p.poolSizeCount):
+            size = p.pPoolSizes[i]
+            require(size.descriptorType == vk.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+                    and size.descriptorCount > 0
+                    and size.descriptorType not in capacities)
+            capacities[int(size.descriptorType)] = int(size.descriptorCount)
+        require(capacities.get(vk.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 0) > 0)
+        out[0] = self.new("DescriptorPool", dev, flags=int(p.flags), max_sets=int(p.maxSets),
+                          capacities=capacities, allocated_sets=0, used=0).handle
+
+    def vkDestroyDescriptorPool(self, dev, handle, alloc):
+        require(not alloc and key(dev) in self.objects)
+        if not handle:
+            return
+        pool = self.objects.get(key(handle))
+        require(pool and pool.kind == "DescriptorPool" and pool.parent == key(dev))
+        self.drop(handle)
+
+    def vkAllocateDescriptorSets(self, dev, p, out):
+        require(key(dev) in self.objects and not p.pNext
+                and p.sType == vk.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO
+                and p.descriptorSetCount > 0)
+        pool = self.objects[key(p.descriptorPool)]
+        require(pool.kind == "DescriptorPool" and pool.parent == key(dev)
+                and pool.allocated_sets + p.descriptorSetCount <= pool.max_sets)
+        layouts = []
+        needed = 0
+        for i in range(p.descriptorSetCount):
+            layout = self.objects.get(key(p.pSetLayouts[i]))
+            require(layout and layout.kind == "DescriptorSetLayout" and layout.parent == key(dev))
+            layouts.append(layout)
+            needed += len(layout.bindings)
+        require(pool.used + needed <= pool.capacities[vk.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER])
+        for i, layout in enumerate(layouts):
+            out[i] = self.new("DescriptorSet", pool.handle, layout=key(p.pSetLayouts[i]),
+                              descriptors={}).handle
+        pool.allocated_sets += p.descriptorSetCount
+        pool.used += needed
+
+    def vkFreeDescriptorSets(self, dev, pool_handle, count, sets):
+        pool = self.objects[key(pool_handle)]
+        require(pool.kind == "DescriptorPool" and pool.parent == key(dev)
+                and pool.flags & vk.VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT)
+        for i in range(count):
+            descriptor_set = self.objects[key(sets[i])]
+            require(descriptor_set.kind == "DescriptorSet" and descriptor_set.parent == key(pool_handle))
+        for i in range(count):
+            descriptor_set = self.objects[key(sets[i])]
+            pool.used -= len(self.objects[descriptor_set.layout].bindings)
+            pool.allocated_sets -= 1
+            self.drop(sets[i])
+        return vk.VK_SUCCESS
+
+    def vkUpdateDescriptorSets(self, dev, write_count, writes, copy_count, copies):
+        require(key(dev) in self.objects and copy_count == 0)
+        for i in range(write_count):
+            write = writes[i]
+            descriptor_set = self.objects.get(key(write.dstSet))
+            require(descriptor_set and descriptor_set.kind == "DescriptorSet")
+            pool = self.objects[descriptor_set.parent]
+            require(pool.kind == "DescriptorPool" and pool.parent == key(dev)
+                    and write.sType == vk.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET
+                    and not write.pNext and write.dstArrayElement == 0
+                    and write.descriptorCount == 1
+                    and write.descriptorType == vk.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+                    and write.pBufferInfo and not write.pImageInfo and not write.pTexelBufferView)
+            spec = self.objects[descriptor_set.layout].bindings.get(int(write.dstBinding))
+            require(spec and spec.descriptor_type == write.descriptorType
+                    and spec.descriptor_count == 1)
+            info = write.pBufferInfo[0]
+            buffer = self.objects.get(key(info.buffer))
+            require(buffer and buffer.parent == key(dev))
+            offset, descriptor_range = uniform_descriptor_range(buffer, info.offset, info.range)
+            descriptor_set.descriptors[int(write.dstBinding)] = (
+                key(info.buffer), offset, descriptor_range)
+
+    def vkCmdBindDescriptorSets(self, handle, point, layout_handle, first_set, count,
+                                sets, dynamic_count, dynamic_offsets):
+        cmd = self.objects[key(handle)]
+        pipeline_layout = self.objects.get(key(layout_handle))
+        require(cmd.state == "recording" and point == vk.VK_PIPELINE_BIND_POINT_GRAPHICS
+                and first_set == 0 and count == 1 and dynamic_count == 0
+                and not dynamic_offsets and pipeline_layout
+                and pipeline_layout.kind == "PipelineLayout"
+                and pipeline_layout.parent == self.objects[cmd.parent].parent)
+        descriptor_set = self.objects.get(key(sets[0]))
+        pool = self.objects.get(descriptor_set.parent) if descriptor_set else None
+        require(descriptor_set and descriptor_set.kind == "DescriptorSet"
+                and pool and pool.kind == "DescriptorPool"
+                and pool.parent == pipeline_layout.parent
+                and pipeline_layout.set_layouts == (descriptor_set.layout,))
+        cmd.descriptor_binding = key(sets[0]), key(layout_handle)
 
     def vkCreateImage(self, dev, p, alloc, out):
         spec = image_spec(p)
@@ -682,8 +850,14 @@ class Driver:
         out[0] = self.new("ShaderModule", dev, stage=self.shaders[digest], digest=digest).handle
 
     def vkCreatePipelineLayout(self, dev, p, alloc, out):
-        require(not alloc and not p.flags and not p.setLayoutCount and not p.pushConstantRangeCount)
-        out[0] = self.new("PipelineLayout", dev).handle
+        require(not alloc and not p.flags and not p.pushConstantRangeCount
+                and p.setLayoutCount <= MAX_BOUND_DESCRIPTOR_SETS)
+        layouts = []
+        for i in range(p.setLayoutCount):
+            layout = self.objects.get(key(p.pSetLayouts[i]))
+            require(layout and layout.kind == "DescriptorSetLayout" and layout.parent == key(dev))
+            layouts.append(key(p.pSetLayouts[i]))
+        out[0] = self.new("PipelineLayout", dev, set_layouts=tuple(layouts)).handle
 
     def vkCreateRenderPass(self, dev, p, alloc, out):
         require(not alloc and not p.flags and p.attachmentCount == 2 and p.subpassCount == 1 and not p.dependencyCount)
@@ -715,8 +889,10 @@ class Driver:
             out[i] = ffi.NULL
         require(not alloc and not cache and count == 1)
         p = infos[0]
+        layout = self.objects.get(key(p.layout))
         require(not p.flags and not p.subpass and not p.basePipelineHandle and p.stageCount == 2
-                and not p.pTessellationState and not p.pDynamicState and key(p.layout) in self.objects
+                and not p.pTessellationState and not p.pDynamicState and layout
+                and layout.kind == "PipelineLayout" and layout.parent == key(dev)
                 and key(p.renderPass) in self.objects)
         for i in range(2):
             stage = p.pStages[i]
@@ -744,7 +920,8 @@ class Driver:
         vp, sc = vs.pViewports[0], vs.pScissors[0]
         require(vp.x == vp.y == vp.minDepth == 0 and vp.maxDepth == 1 and
                 sc.offset.x == sc.offset.y == 0 and vp.width == sc.extent.width and vp.height == sc.extent.height)
-        out[0] = self.new("Pipeline", dev, extent=(int(vp.width),int(vp.height)), render_pass=key(p.renderPass)).handle
+        out[0] = self.new("Pipeline", dev, extent=(int(vp.width),int(vp.height)),
+                          render_pass=key(p.renderPass), layout=key(p.layout)).handle
 
     def vkCreateCommandPool(self, dev, p, alloc, out):
         require(not alloc and p.queueFamilyIndex == 0 and not p.flags & ~3)
@@ -767,6 +944,7 @@ class Driver:
                 self.objects[cmd.parent].flags & vk.VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT))
         cmd.state, cmd.invalid, cmd.pass_open = "recording", False, False
         cmd.target = cmd.clear = cmd.pipe = cmd.binding = cmd.index_binding = None
+        cmd.descriptor_binding = None
         cmd.draws = []
 
     def vkCmdBeginRenderPass(self, handle, p, contents):
@@ -816,6 +994,10 @@ class Driver:
                 and 0 <= count <= 600000 and first >= 0 and len(cmd.draws) < 256)
         fb, pipe = self.objects[cmd.target], self.objects[cmd.pipe]
         require(pipe.extent == (fb.width, fb.height) and pipe.render_pass == fb.render_pass)
+        pipeline_layout = self.objects[pipe.layout]
+        require(not pipeline_layout.set_layouts or
+                (cmd.descriptor_binding and cmd.descriptor_binding[1] == pipe.layout
+                 and self.objects[cmd.descriptor_binding[0]].layout == pipeline_layout.set_layouts[0]))
         vertex, vertex_at = cmd.binding
         index, index_at, index_type = cmd.index_binding
         size = 2 if index_type == vk.VK_INDEX_TYPE_UINT16 else 4
@@ -835,6 +1017,10 @@ class Driver:
                 instances == 1 and not first_instance and len(cmd.draws) < 256)
         fb, pipe = self.objects[cmd.target], self.objects[cmd.pipe]
         require(pipe.extent == (fb.width, fb.height) and pipe.render_pass == fb.render_pass)
+        pipeline_layout = self.objects[pipe.layout]
+        require(not pipeline_layout.set_layouts or
+                (cmd.descriptor_binding and cmd.descriptor_binding[1] == pipe.layout
+                 and self.objects[cmd.descriptor_binding[0]].layout == pipeline_layout.set_layouts[0]))
         buf, offset = cmd.binding
         require(count <= 600000 and offset + (first+count)*24 <= self.objects[buf].size)
         cmd.draws.append((buf, offset + first*24, count - count % 3))
