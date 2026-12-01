@@ -28,6 +28,38 @@ static std::vector<uint32_t> readShader(const std::string& path) {
     return words;
 }
 
+static VkDescriptorSet allocateAfterReset(VkDevice device, VkDescriptorSetLayout layout,
+                                          VkDescriptorPool& pool) {
+    VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1},
+                                    {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1}};
+    VkDescriptorPoolCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    info.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+    info.maxSets = 2;
+    info.poolSizeCount = 2;
+    info.pPoolSizes = sizes;
+    CHECK(vkCreateDescriptorPool(device, &info, nullptr, &pool));
+    VkDescriptorSetLayout layouts[] = {layout, layout};
+    VkDescriptorSetAllocateInfo alloc{};
+    alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    alloc.descriptorPool = pool;
+    alloc.descriptorSetCount = 2;
+    alloc.pSetLayouts = layouts;
+    VkDescriptorSet sets[2]{};
+    CHECK(vkAllocateDescriptorSets(device, &alloc, sets));
+    VkDescriptorSet overflow[] = {sets[0], sets[1]};
+    if (vkAllocateDescriptorSets(device, &alloc, overflow) != VK_ERROR_OUT_OF_POOL_MEMORY ||
+        overflow[0] || overflow[1]) throw std::runtime_error("Pool failure output or VkResult");
+    VkDescriptorSet optional[] = {VK_NULL_HANDLE, sets[0]};
+    CHECK(vkFreeDescriptorSets(device, pool, 2, optional));
+    auto reset = reinterpret_cast<PFN_vkResetDescriptorPool>(
+        vkGetDeviceProcAddr(device, "vkResetDescriptorPool"));
+    if (!reset) throw std::runtime_error("Missing pool reset");
+    CHECK(reset(device, pool, 0));
+    CHECK(vkAllocateDescriptorSets(device, &alloc, sets));
+    return sets[0];
+}
+
 static void run(const std::string& dir, const std::string& output, bool alternate) {
     constexpr uint32_t width = 32, height = 24;
     VkApplicationInfo app{}; app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
@@ -76,6 +108,9 @@ static void run(const std::string& dir, const std::string& output, bool alternat
         props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU) throw std::runtime_error("Wrong device identity");
     if (props.limits.maxDrawIndexedIndexValue != 0x00ffffffu)
         throw std::runtime_error("Wrong advertised indexed-draw limit");
+    if (props.limits.maxPerStageDescriptorUniformBuffers != 8 ||
+        props.limits.maxPerStageResources < 8 + props.limits.maxColorAttachments)
+        throw std::runtime_error("Inconsistent uniform descriptor limits");
     float priority = 1;
     VkDeviceQueueCreateInfo qi{}; qi.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
     qi.queueCount = 1; qi.pQueuePriorities = &priority;
@@ -216,8 +251,23 @@ static void run(const std::string& dir, const std::string& output, bool alternat
         stages[i].module=modules[i]; stages[i].pName="main";
     }
     VkPipelineLayoutCreateInfo li{}; li.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    VkDescriptorSetLayoutBinding uniform{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1,
+                                         VK_SHADER_STAGE_VERTEX_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo setInfo{};
+    setInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    setInfo.bindingCount = 1;
+    setInfo.pBindings = &uniform;
+    VkDescriptorSetLayout setLayout{}, equivalentLayout{};
+    CHECK(vkCreateDescriptorSetLayout(device, &setInfo, nullptr, &setLayout));
+    CHECK(vkCreateDescriptorSetLayout(device, &setInfo, nullptr, &equivalentLayout));
+    VkDescriptorPool descriptorPool{};
+    VkDescriptorSet set = allocateAfterReset(device, equivalentLayout, descriptorPool);
+    li.setLayoutCount = 1;
+    li.pSetLayouts = &setLayout;
     VkPipelineLayout layout{};
     CHECK(vkCreatePipelineLayout(device,&li,nullptr,&layout));
+    VkPipelineLayout bindLayout{};
+    CHECK(vkCreatePipelineLayout(device, &li, nullptr, &bindLayout));
     VkVertexInputBindingDescription binding{0,24,VK_VERTEX_INPUT_RATE_VERTEX};
     VkVertexInputAttributeDescription attr[]={{0,0,VK_FORMAT_R32G32B32_SFLOAT,0},{1,0,VK_FORMAT_R32G32B32_SFLOAT,12}};
     VkPipelineVertexInputStateCreateInfo vin{}; vin.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
@@ -243,6 +293,7 @@ static void run(const std::string& dir, const std::string& output, bool alternat
     gi.pDepthStencilState=&ds; gi.pColorBlendState=&bs; gi.layout=layout; gi.renderPass=pass;
     VkPipeline pipeline{};
     CHECK(vkCreateGraphicsPipelines(device,VK_NULL_HANDLE,1,&gi,nullptr,&pipeline));
+    vkDestroyPipelineLayout(device, layout, nullptr);
 
     VkCommandPoolCreateInfo pi{}; pi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
     VkCommandPool pool{};
@@ -260,6 +311,10 @@ static void run(const std::string& dir, const std::string& output, bool alternat
     render.clearValueCount=2; render.pClearValues=clears;
     vkCmdBeginRenderPass(cmd,&render,VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline);
+    // Both shaders ignore set 0. Variant A draws without binding it, B binds
+    // a separately allocated, identically defined layout through a second handle.
+    if (alternate) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bindLayout,
+                                           0, 1, &set, 0, nullptr);
     VkDeviceSize offset=0;
     vkCmdBindVertexBuffers(cmd,0,1,&vb,&offset);
     vkCmdBindIndexBuffer(cmd, vb, sizeof(vertices),
@@ -367,7 +422,10 @@ static void run(const std::string& dir, const std::string& output, bool alternat
     vkDestroyBuffer(device,onlyIndex,nullptr);
     vkDestroyCommandPool(device,pool,nullptr);
     vkDestroyPipeline(device,pipeline,nullptr);
-    vkDestroyPipelineLayout(device,layout,nullptr);
+    vkDestroyPipelineLayout(device, bindLayout, nullptr);
+    vkDestroyDescriptorPool(device, descriptorPool, nullptr);
+    vkDestroyDescriptorSetLayout(device, equivalentLayout, nullptr);
+    vkDestroyDescriptorSetLayout(device, setLayout, nullptr);
     vkDestroyFramebuffer(device,fb,nullptr);
     vkDestroyRenderPass(device,pass,nullptr);
     for (int i=0;i<2;++i) {
