@@ -151,6 +151,8 @@ class LayeredFrameRenderer:
         self._saved = None
 
     def close(self):
+        if self._tuner is not None:
+            self._tuner.close()
         self._renderer.executor.shutdown(wait=True)
 
     def _cleared(self, color, depth):

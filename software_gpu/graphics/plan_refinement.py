@@ -1,6 +1,6 @@
 """Numerical scheduling thresholds for ARE's existing, byte-equivalent CPU plan."""
 from dataclasses import replace
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 
 import numpy as np
@@ -56,18 +56,25 @@ def refined_plan_draw(renderer, triangles, shader, bins, bbox, timing):
                       workers=renderer.num_threads, triangles=bucket(len(triangles)), bbox=bbox,
                       prepared=bins is not None)
 
+    def publish(target, painted):
+        np.copyto(target.color_buffer, painted.color_buffer)
+        np.copyto(target.depth_buffer, painted.depth_buffer)
+
     def paint(target, settings):
-        plan = rasterize_tiles(target, triangles, shader, renderer.tile_size, renderer.executor,
+        # A refined operation can fail after writing pixels. Publish its private
+        # result only on success. Charge these two transfers to its timed path.
+        painted = target if settings == defaults else target.copy()
+        plan = rasterize_tiles(painted, triangles, shader, renderer.tile_size, renderer.executor,
                                renderer.num_threads, planned=True, prepared_bins=bins,
                                plan_policy=plan_for(**settings))
+        if painted is not target:
+            publish(target, painted)
         return target, plan
 
     result, receipt = renderer.coordinate_refiner.run(
-        scope, defaults, levels, lambda s: paint(fb.copy(), s),
-        lambda output: fingerprint(output[0]), timing=timing,
-        single=lambda s: paint(fb if s == defaults else fb.copy(), s))
+        scope, defaults, levels, partial(paint, fb), lambda output: fingerprint(output[0]), timing=timing,
+        prepare_probe=lambda: partial(paint, fb.copy()))
     drawn, renderer.last_plan_receipt = result
     if drawn is not fb:
-        np.copyto(fb.color_buffer, drawn.color_buffer)
-        np.copyto(fb.depth_buffer, drawn.depth_buffer)
+        publish(fb, drawn)
     return receipt
