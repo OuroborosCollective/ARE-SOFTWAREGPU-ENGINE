@@ -1,5 +1,11 @@
 # Android Gradio Companion (Preview)
 
+Der separate [GeckoView-/JNI-Diagnoseprototyp](../docs/GECKOVIEW_NATIVE_PROTOTYPE.md)
+liegt in `android/geckoview-prototype`. Er führt eine feste Szene mit dem lokalen
+ARE-C++-Rasterizer aus und prüft die tatsächlichen Pixel durch eine eingebettete
+WebExtension bis zum Canvas. Er hat eine eigene Toolchain und eigene Debug-APKs.
+Die folgende Anleitung beschreibt weiterhin den Gradio-Companion.
+
 Die APK ist ein Android-WebView-Client für eine bestehende HTTPS-Gradio-Instanz.
 Sie enthält **keinen CPU-/C++-Renderer**, keine eingebetteten Zugangsdaten und
 keinen Backend-Dienst. Sie akzeptiert nur HTTPS und deaktiviert lokale Datei-/

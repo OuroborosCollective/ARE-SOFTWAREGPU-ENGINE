@@ -1,0 +1,33 @@
+{
+  "geckoview_version": "161.0.20261118180411",
+  "native_source_sha256": "cd8ff8dcc792f643fdd4663dc70ad05384bf5d9bb6912e305aff7b255a45ff86",
+  "native_sources": [
+    {
+      "bytes": 684,
+      "path": "android/geckoview-prototype/src/main/cpp/CMakeLists.txt",
+      "sha256": "3e9a2acf64b3a8b9a57f374c3fa15c0d5e7d28a9792ec47044cebfc28c482034"
+    },
+    {
+      "bytes": 2127,
+      "path": "android/geckoview-prototype/src/main/cpp/native_renderer.cpp",
+      "sha256": "d85ff641ee12b890ea4dfb7fc94d5d9b9cd8ef2895941b5c6292f305a0ad554c"
+    },
+    {
+      "bytes": 1898,
+      "path": "android/geckoview-prototype/src/main/cpp/triangle_scene.hpp",
+      "sha256": "fd6949f0d2014d300ece95e146a4faa76a561ab7f4146f985998cc1dd7b0e5f9"
+    },
+    {
+      "bytes": 6128,
+      "path": "native/raster/core.hpp",
+      "sha256": "ad4626c711df86e75a0633c0eda51c8c12778ee2f8dda75f6514b4789c73e795"
+    },
+    {
+      "bytes": 9241,
+      "path": "native/symbolic/core.hpp",
+      "sha256": "6728fedbef7f48f9db8e02d3ee082136c89f18ce83195b1bbcd1a4af348ac649"
+    }
+  ],
+  "schema": "are.geckoview-build.v1",
+  "source_sha": "dc4037e59361f8797c93d794fe1168ca2c0486e8"
+}
