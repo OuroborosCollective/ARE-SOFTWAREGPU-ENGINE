@@ -14,7 +14,8 @@ from software_gpu.benchmarks.compare_layered_frames import quad
 from software_gpu.graphics.framebuffer import Framebuffer
 from software_gpu.graphics.learned_tiles import fingerprint
 from software_gpu.graphics.rasterizer import SoftwareRasterizer
-from software_gpu.learning import LocalLearner
+from software_gpu.learning import LocalLearner, MIN_PAIRS
+from software_gpu.tests.refinement_clock import scheduled_operation
 from software_gpu.refinement import BETWEEN_TRIALS, MAX_PROFILES, PIN_TABLE, TABLE, CoordinateRefiner, read_profiles
 
 
@@ -34,12 +35,7 @@ class RefinementAuthorityTests(unittest.TestCase):
         self.source.clear(31, 5, 151, 255, .75)
 
     def equivalent(self, settings):
-        frame = self.source.copy()
-        if settings == self.defaults:
-            # Real redundant work to obtain an approval; timings are not a renderer benchmark.
-            for _ in range(160):
-                np.copyto(frame.depth_buffer, self.source.depth_buffer)
-        return frame
+        return self.source.copy()
 
     def request(self, refiner, operation=None, scope=None):
         return refiner.run(scope or self.scope, self.defaults, self.levels,
@@ -47,11 +43,12 @@ class RefinementAuthorityTests(unittest.TestCase):
 
     def approve(self):
         writer = CoordinateRefiner(self.store)
-        for _ in range(32):
-            _, step = self.request(writer)
-            if step["outcome"] == "accepted":
-                return writer
-        self.fail("controlled equivalent copy path was never admitted")
+        with scheduled_operation("software_gpu.refinement.perf_counter_ns", self.equivalent,
+                                 lambda s: 100 if s == self.defaults else 10) as draw:
+            for _ in range(8):
+                _, step = self.request(writer, draw)
+        self.assertEqual(step["outcome"], "accepted")
+        return writer
 
     def reader(self):
         with patch.dict(os.environ, ARE_REFINEMENT_MODE="apply"):
@@ -241,6 +238,107 @@ class RefinementAuthorityTests(unittest.TestCase):
         self.assertEqual(read_profiles(self.store)[0]["rest_remaining"], 0)
         _, step = self.request(CoordinateRefiner(self.store))
         self.assertEqual((step["outcome"], step["pair"]), ("sampling", 1))
+
+    def test_failed_revocation_is_remembered_until_it_can_commit(self):
+        writer = self.approve()
+        self.finish_cooldown(writer)
+        with closing(sqlite3.connect(self.path)) as locked:
+            locked.execute("BEGIN IMMEDIATE")
+            frame, step = self.request(writer, self.fail_refined)
+            self.assertEqual((step["outcome"], fingerprint(frame)), ("uncommitted", fingerprint(self.source)))
+            locked.rollback()
+        # A concurrent probe advances the revision without changing this approval.
+        self.assertEqual(self.request(CoordinateRefiner(self.store))[1]["outcome"], "sampling")
+        calls = []
+
+        def observe(settings):
+            calls.append(settings["level"])
+            return self.source.copy()
+
+        result, retried = self.request(writer, observe)
+        self.assertEqual(calls, [0])
+        self.assertEqual((retried["outcome"], fingerprint(result)), ("revoked", fingerprint(self.source)))
+        self.assertIsNone(read_profiles(self.store)[0]["approval"])
+
+    def test_failed_revocation_cannot_overwrite_a_different_new_approval(self):
+        self.levels = {"level": (0, 1, 2)}
+        writer = self.approve()
+        self.finish_cooldown(writer)
+        with closing(sqlite3.connect(self.path)) as locked:
+            locked.execute("BEGIN IMMEDIATE")
+            self.assertEqual(self.request(writer, self.fail_refined)[1]["outcome"], "uncommitted")
+            locked.rollback()
+        other = CoordinateRefiner(self.store)
+        with scheduled_operation("software_gpu.refinement.perf_counter_ns", self.equivalent,
+                                 lambda s: 100 if s["level"] == 1 else 10) as draw:
+            for _ in range(8):
+                _, step = self.request(other, draw)
+        self.assertEqual(step["outcome"], "accepted")
+        frame, next_use = self.request(writer)
+        self.assertEqual((next_use["settings"], next_use["outcome"]), ({"level": 2}, "serving"))
+        self.assertEqual(fingerprint(frame), fingerprint(self.source))
+        self.assertEqual(read_profiles(self.store)[0]["settings"], {"level": 2})
+
+    def test_generic_apply_blocks_only_the_scope_whose_candidate_failed(self):
+        keys = ['{"generic":1}', '{"generic":2}']
+        with scheduled_operation("software_gpu.learning.perf_counter_ns", lambda _: self.source.copy(),
+                                 lambda alternative: 10 if alternative else 100) as draw:
+            for key in keys:
+                for _ in range(MIN_PAIRS):
+                    self.store.execute(key, draw, fingerprint)
+        before = self.store.samples()
+        reader = LocalLearner(self.path, create=False, apply_only=True)
+        calls = []
+
+        def fails_if_preferred(alternative):
+            calls.append(alternative)
+            if alternative:
+                raise ValueError("controlled input")
+            return self.source.copy()
+
+        with self.assertWarns(RuntimeWarning):
+            _, first = reader.execute(keys[0], fails_if_preferred, fingerprint)
+        self.assertEqual((first["outcome"], calls), ("candidate-error", [True, False]))
+        calls.clear()
+        _, second = reader.execute(keys[0], fails_if_preferred, fingerprint)
+        self.assertEqual((second["outcome"], calls), ("fixed", [False]))
+        _, unaffected = reader.execute(keys[1], lambda _: self.source.copy(), fingerprint)
+        self.assertEqual(unaffected["outcome"], "applied")
+        self.assertEqual(self.store.samples(), before)
+
+    def test_instance_shader_overrides_stay_on_the_ordinary_frame_path(self):
+        from software_gpu.graphics.batch_shader import VertexColorShader
+        from software_gpu.research.layered_frame import LayeredFrameRenderer
+
+        for field in ("vertex_shader", "fragment_shader", "fragment_shader_batch",
+                      "batch_fragment_equivalent_to", "vertex_preparation_equivalent_to"):
+            with self.subTest(field=field):
+                vertices, faces, shader = quad(0, 0, .8, .2, .5)
+                setattr(shader, field, getattr(VertexColorShader(), field))
+                renderer = LayeredFrameRenderer(31, 31)
+                try:
+                    for _ in range(2):
+                        frame, step = renderer.render([(vertices, faces, shader)])
+                        self.assertEqual(step["route"], "ordinary")
+                        self.assertGreater(np.count_nonzero(frame.depth_buffer < 1), 0)
+                finally:
+                    renderer.close()
+
+    def test_whole_stream_totals_include_both_renderer_startups(self):
+        from software_gpu.benchmarks.compare_frame_refinement import compare
+
+        result = compare(size=16, frames=8)
+        self.assertEqual(result["protocol"], "are.frame-refinement.v2")
+        for entry in result["cases"].values():
+            nets = []
+            for phase in (entry, entry["frozen"]):
+                startup = phase["startup_ns_fixed_tuned"]
+                self.assertTrue(all(value > 0 for value in startup))
+                totals = [startup[i] + sum(row[i + 1] for row in phase["frames"]) for i in (0, 1)]
+                self.assertEqual(phase["total_ms_fixed_tuned"], [value / 1e6 for value in totals])
+                nets.append(totals[0] - totals[1])
+            self.assertEqual(entry["net_ns_after_training"], nets[0])
+            self.assertEqual(entry["net_ns_after_frozen"], sum(nets))
 
     def test_plan_probes_time_the_same_copy_and_publication_as_serving(self):
         renderer = SoftwareRasterizer(Framebuffer(39, 31), 8, 1, "tiles-plan")

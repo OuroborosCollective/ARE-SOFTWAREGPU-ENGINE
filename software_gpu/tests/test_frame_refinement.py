@@ -18,6 +18,7 @@ from software_gpu.learning import LocalLearner
 from software_gpu.refinement import CoordinateRefiner, decision, neighbors, read_profiles
 from software_gpu.research.layered_frame import LayeredFrameRenderer, OpaqueParticle, _fingerprint
 from software_gpu.tests.test_layered_frame import CountingShader
+from software_gpu.tests.refinement_clock import scheduled_operation
 
 
 class FrameRefinementTests(unittest.TestCase):
@@ -25,7 +26,7 @@ class FrameRefinementTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name) / "learn.db"
-        setting = patch.dict(os.environ, ARE_LEARNING_DB=str(self.path))
+        setting = patch.dict(os.environ, ARE_LEARNING_DB=str(self.path), ARE_REFINEMENT_MODE="learn")
         setting.start()
         self.addCleanup(setting.stop)
         self.learner = LocalLearner(self.path)
@@ -166,13 +167,10 @@ class FrameRefinementTests(unittest.TestCase):
         scope = '{"test":"chain"}'
         defaults, levels = {"a": 0, "b": 0}, {"a": (0, 1), "b": (0, 1)}
         refiner = CoordinateRefiner(self.learner)
-        def run(settings):
-            result = source.copy()
-            for _ in range(80 * (2-settings["a"]-settings["b"])):
-                np.copyto(result.depth_buffer, source.depth_buffer)
-            return result
-        for _ in range(140):
-            refiner.run(scope, defaults, levels, run, fingerprint)
+        with scheduled_operation("software_gpu.refinement.perf_counter_ns", lambda _: source.copy(),
+                                 lambda s: 100 * (3 - s["a"] - s["b"])) as run:
+            for _ in range(140):
+                refiner.run(scope, defaults, levels, run, fingerprint)
         profile, = read_profiles(self.learner)
         approvals = [step for step in profile["history"] if step["outcome"] == "accepted"]
         self.assertEqual([(s["incumbent"], s["candidate"]) for s in approvals[:2]],
@@ -209,18 +207,12 @@ class FrameRefinementTests(unittest.TestCase):
         self.assertEqual(read_profiles(self.learner), [])
 
     def test_resume_from_verified_decision_and_reject_corrupt_evidence(self):
-        # A controlled CPU operation and a redundant copy loop exercise the
-        # storage contract. Its measured durations are not renderer evidence.
         source = Framebuffer(128, 128)
-        def run(settings):
-            image = source.copy()
-            if settings["copies"] == 2:
-                for _ in range(80):
-                    np.copyto(image.depth_buffer, source.depth_buffer)
-            return image
         scope, defaults, levels = '{"test":"restart"}', {"copies": 2}, {"copies": (1, 2)}
-        for _ in range(8):
-            _, receipt = CoordinateRefiner(self.learner).run(scope, defaults, levels, run, fingerprint)
+        with scheduled_operation("software_gpu.refinement.perf_counter_ns", lambda _: source.copy(),
+                                 lambda s: 100 * s["copies"]) as run:
+            for _ in range(8):
+                _, receipt = CoordinateRefiner(self.learner).run(scope, defaults, levels, run, fingerprint)
         self.assertEqual(receipt["outcome"], "accepted")
         approved, = read_profiles(self.learner)
         self.assertEqual(approved["settings"], {"copies": 1})

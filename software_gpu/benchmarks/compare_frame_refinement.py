@@ -33,10 +33,14 @@ def _inputs(mode, index, size):
 
 def _one_case(mode, size, frames, path, *, frozen=False):
     with patch.dict(os.environ, ARE_LEARNING_DB="off"):
-        baseline = LayeredFrameRenderer(size, size)
         reference = SoftwareRasterizer(Framebuffer(size, size), 16, 1, "tiles")
+        start = perf_counter_ns()
+        baseline = LayeredFrameRenderer(size, size)
+        fixed_startup_ns = perf_counter_ns() - start
     with patch.dict(os.environ, ARE_LEARNING_DB=str(path), ARE_REFINEMENT_MODE="apply" if frozen else "learn"):
+        start = perf_counter_ns()
         tuning = LayeredFrameRenderer(size, size)
+        tuned_startup_ns = perf_counter_ns() - start
     poses = 1 if mode == "static" else 2 if mode == "moving" else 3
     inputs = [_inputs(mode, i, size) for i in range(poses)]
     expected = []
@@ -87,10 +91,11 @@ def _one_case(mode, size, frames, path, *, frozen=False):
                     raise AssertionError("invalid persisted approval")
             history.append({k: v for k, v in record.items() if k != "pairs"})
         profiles.append(dict(scope=p["scope"], revision=p["revision"], settings=p["settings"], history=history))
-    return dict(reference_hashes=[dict(rgba=hashlib.sha256(c).hexdigest(), depth=hashlib.sha256(d).hexdigest())
+    startup = [fixed_startup_ns, tuned_startup_ns]
+    return dict(startup_ns_fixed_tuned=startup, reference_hashes=[dict(rgba=hashlib.sha256(c).hexdigest(), depth=hashlib.sha256(d).hexdigest())
                                   for c, d in expected], frames=raw, probes=events, profiles=profiles,
                 outcomes=dict(Counter(r[3] for r in raw)),
-                total_ms_fixed_tuned=[sum(r[lane] for r in raw)/1e6 for lane in (1, 2)],
+                total_ms_fixed_tuned=[(startup[lane] + sum(r[lane+1] for r in raw))/1e6 for lane in (0, 1)],
                 serving_median_ms_fixed_tuned=[median(t[lane] for t in applied)/1e6 for lane in (0, 1)]
                 if applied else None)
 
@@ -105,7 +110,7 @@ def compare(size=128, frames=160):
              "graphics/geometry.py", "graphics/shader.py", "graphics/batch_shader.py",
              "benchmarks/compare_layered_frames.py", "benchmarks/compare_frame_refinement.py")
     report = dict(revision=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip(),
-                  protocol="are.frame-refinement.v1", python=platform.python_version(), numpy=np.__version__,
+                  protocol="are.frame-refinement.v2", python=platform.python_version(), numpy=np.__version__,
                   machine=platform.machine(), platform=platform.platform(), width=size, height=size, workers=1,
                   cpu_affinity=sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,
                   openblas_threads=os.environ.get("OPENBLAS_NUM_THREADS"), frames_per_case=frames,
@@ -121,8 +126,10 @@ def compare(size=128, frames=160):
             frozen = _one_case(mode, size, frames, path, frozen=True)
             if training["profiles"] != frozen["profiles"] or frozen["probes"]:
                 raise RuntimeError("apply-only phase changed the learned profiles")
-            cumulative = sum(r[1]-r[2] for r in training["frames"])
-            balances = [cumulative]
+            fixed_init, tuned_init = training["startup_ns_fixed_tuned"]
+            cumulative = fixed_init - tuned_init + sum(r[1]-r[2] for r in training["frames"])
+            fixed_init, tuned_init = frozen["startup_ns_fixed_tuned"]
+            balances = [cumulative + fixed_init - tuned_init]
             for row in frozen["frames"]:
                 balances.append(balances[-1] + row[1] - row[2])
             last_unpaid = max((i for i, v in enumerate(balances) if v <= 0), default=-1)

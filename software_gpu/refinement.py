@@ -78,6 +78,14 @@ class Profile:
     data_version: int | None = None
 
 
+@dataclass
+class Revocation:
+    row_id: int
+    settings: dict
+    event: dict
+    failed: tuple
+
+
 class _ProfileChanged(Exception):
     """A competing renderer used the last rest slot or changed the decision."""
 
@@ -90,7 +98,7 @@ class CoordinateRefiner:
         self.frozen = learner.apply_only or os.environ.get("ARE_REFINEMENT_MODE") == "apply"
         self.profiles = OrderedDict()
         self._schema_ready = False
-        # A local apply failure survives LRU eviction. Only failed settings are retained.
+        # A failed setting survives LRU eviction and a temporarily unavailable writer.
         self._quarantined = {}
         self._reader = None
         self._close_reader = None
@@ -246,8 +254,8 @@ class CoordinateRefiner:
 
     def _revoke(self, scope, profile, defaults, event, failed):
         previous = profile.state
+        self._quarantined[scope] = Revocation(profile.row_id, previous["settings"].copy(), event, tuple(failed))
         if self.frozen:
-            self._quarantined[scope] = (profile.row_id, previous["settings"].copy())
             return "fallback"
         blocked = [s for s in previous["blocked"] if s != defaults]
         for settings in failed:
@@ -255,7 +263,10 @@ class CoordinateRefiner:
                 blocked.append(settings)
         safe = dict(settings=defaults.copy(), cursor=0, pairs=[], approval=None, blocked=blocked,
                     history=[*previous["history"][-7:], event])
-        return "revoked" if self._commit(scope, profile, safe) else "uncommitted"
+        if not self._commit(scope, profile, safe):
+            return "uncommitted"
+        self._quarantined.pop(scope, None)
+        return "revoked"
 
     def run(self, scope, defaults, levels, execute, fingerprint, *, single=None, timing=None, prepare_probe=None):
         """prepare_probe may bind a serving operation to an isolated copy of the input before timing."""
@@ -270,9 +281,13 @@ class CoordinateRefiner:
         state = profile.state
         settings = state["settings"]
         receipt = dict(settings=settings.copy(), profile_revision=profile.revision)
-        if self.frozen and self._quarantined.get(scope) == (profile.row_id, settings):
-            return serve(defaults), dict(receipt, outcome="fixed", settings=defaults.copy())
-        self._quarantined.pop(scope, None)
+        pending = self._quarantined.get(scope)
+        if pending is not None:
+            if pending.row_id == profile.row_id and pending.settings == settings:
+                output = serve(defaults)
+                outcome = "fixed" if self.frozen else self._revoke(scope, profile, defaults, pending.event, pending.failed)
+                return output, dict(receipt, outcome=outcome, settings=defaults.copy())
+            self._quarantined.pop(scope)
         if defaults in state["blocked"]:
             # Older versions could blacklist the authoritative challenger on a mismatch.
             output = serve(defaults)

@@ -111,6 +111,7 @@ class LocalLearner:
     """SQLite serializes updates after measurement. No lock is held while rendering."""
     def __init__(self, path, *, create=True, apply_only=False):
         self.apply_only = apply_only
+        self._apply_blocked = set()
         self.path = Path(path).expanduser().resolve()
         if not create:
             with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True)) as conn:
@@ -187,7 +188,8 @@ class LocalLearner:
 
         probe = (not self.apply_only and fingerprint is not None and not model.blocked and
                  (model.pairs < MIN_PAIRS or model.runs % RECHECK_INTERVAL == 0))
-        use_candidate = fingerprint is not None and model.prefers_candidate() and not probe
+        use_candidate = (fingerprint is not None and not probe and key not in self._apply_blocked
+                         and model.prefers_candidate())
         outcome = "single" if fingerprint is not None else "observe"
         reference = None
         has_reference = False
@@ -203,6 +205,8 @@ class LocalLearner:
                 # Candidate work is private. A failing reference still propagates to the caller.
                 warnings.warn(f"ARE candidate rejected: {type(exc).__name__}", RuntimeWarning)
                 outcome = "candidate-error"
+                if self.apply_only:
+                    self._apply_blocked.add(key)
                 use_candidate = False
         if use_candidate:
             result = candidate

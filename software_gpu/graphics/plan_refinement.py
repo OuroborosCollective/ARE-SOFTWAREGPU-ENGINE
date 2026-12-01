@@ -25,12 +25,19 @@ def plan_for(scan_min_samples=DEFAULT_PLAN_POLICY.scan_min_samples,
                    draw_min_bbox_samples_per_triangle=draw_min_bbox_samples_per_triangle)
 
 
+_PURE_SHADER_METHODS = {
+    "vertex_shader": _NATIVE_VERTEX_COLOR_METHODS[0],
+    "vertex_preparation_equivalent_to": _NATIVE_VERTEX_COLOR_METHODS[0],
+    "fragment_shader": _NATIVE_VERTEX_COLOR_METHODS[1],
+    "fragment_shader_batch": _VERTEX_COLOR_BATCH,
+    "batch_fragment_equivalent_to": _NATIVE_VERTEX_COLOR_METHODS[1],
+}
+
+
 def pure_color(shader):
     return (type(shader) is VertexColorShader
-            and getattr(shader.vertex_shader, "__func__", None) is _NATIVE_VERTEX_COLOR_METHODS[0]
-            and getattr(shader.fragment_shader, "__func__", None) is _NATIVE_VERTEX_COLOR_METHODS[1]
-            and getattr(shader.fragment_shader_batch, "__func__", None) is _VERTEX_COLOR_BATCH
-            and getattr(shader.batch_fragment_equivalent_to, "__func__", None) is _NATIVE_VERTEX_COLOR_METHODS[1])
+            and not _PURE_SHADER_METHODS.keys() & vars(shader).keys()
+            and all(getattr(VertexColorShader, name, None) is method for name, method in _PURE_SHADER_METHODS.items()))
 
 
 @lru_cache(maxsize=1)
