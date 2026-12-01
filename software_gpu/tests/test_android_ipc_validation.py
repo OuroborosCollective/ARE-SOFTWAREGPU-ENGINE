@@ -48,6 +48,13 @@ class AndroidIpcValidationTest(unittest.TestCase):
         self.assertEqual(body["id"], 9)
         self.assertIn("name", body["result"])
 
+    def test_rendered_triangle_round_trip_on_connected_unix_stream(self):
+        from tools.uds_render_probe import render_over_stream
+        output = render_over_stream(self.client)
+        self.assertGreater(output["foreground_pixels"], 0)
+        self.assertLess(output["foreground_pixels"], output["width"] * output["height"])
+        print("ARE_UDS_CONNECTED_STREAM", json.dumps(output, sort_keys=True))
+
     def test_uppercase_activation_executes_real_local_dispatcher(self):
         import numpy as np
         from software_gpu.network.protocol import decode_tensor_base64
