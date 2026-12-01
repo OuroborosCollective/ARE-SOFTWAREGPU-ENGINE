@@ -17,6 +17,14 @@ PLAN_LEVELS = {"scan_min_samples": (32, 64, 128, 256, 257),
                "draw_min_bbox_samples_per_triangle": (16, 32, 64, 128, 256)}
 
 
+@lru_cache(maxsize=128)
+def plan_for(scan_min_samples=DEFAULT_PLAN_POLICY.scan_min_samples,
+             batch_min_samples=DEFAULT_PLAN_POLICY.batch_min_samples,
+             draw_min_bbox_samples_per_triangle=DEFAULT_PLAN_POLICY.draw_min_bbox_samples_per_triangle):
+    return replace(DEFAULT_PLAN_POLICY, scan_min_samples=scan_min_samples, batch_min_samples=batch_min_samples,
+                   draw_min_bbox_samples_per_triangle=draw_min_bbox_samples_per_triangle)
+
+
 def pure_color(shader):
     return (type(shader) is VertexColorShader
             and getattr(shader.vertex_shader, "__func__", None) is _NATIVE_VERTEX_COLOR_METHODS[0]
@@ -34,7 +42,7 @@ def source_id():
                               "preparation_cache.py")))
 
 
-def refined_plan_draw(renderer, triangles, shader, bins, bbox):
+def refined_plan_draw(renderer, triangles, shader, bins, bbox, timing):
     from .learned_tiles import fingerprint
 
     fb = renderer.fb
@@ -51,12 +59,13 @@ def refined_plan_draw(renderer, triangles, shader, bins, bbox):
     def paint(target, settings):
         plan = rasterize_tiles(target, triangles, shader, renderer.tile_size, renderer.executor,
                                renderer.num_threads, planned=True, prepared_bins=bins,
-                               plan_policy=replace(DEFAULT_PLAN_POLICY, **settings))
+                               plan_policy=plan_for(**settings))
         return target, plan
 
     result, receipt = renderer.coordinate_refiner.run(
         scope, defaults, levels, lambda s: paint(fb.copy(), s),
-        lambda output: fingerprint(output[0]), single=lambda s: paint(fb, s))
+        lambda output: fingerprint(output[0]), timing=timing,
+        single=lambda s: paint(fb if s == defaults else fb.copy(), s))
     drawn, renderer.last_plan_receipt = result
     if drawn is not fb:
         np.copyto(fb.color_buffer, drawn.color_buffer)

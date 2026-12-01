@@ -10,12 +10,13 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 from functools import lru_cache
 import hashlib
+from time import perf_counter_ns
 
 import numpy as np
 
-from software_gpu.learning import bucket, implementation_id, scope_key
+from software_gpu.learning import affinity_size, bucket, implementation_id, scope_key
 from software_gpu.refinement import CoordinateRefiner
-from software_gpu.graphics.plan_refinement import PLAN_LEVELS, pure_color, source_id
+from software_gpu.graphics.plan_refinement import PLAN_LEVELS, plan_for, pure_color, source_id
 from software_gpu.graphics.surface_plan import BATCH_FIRST_POLICY, DEFAULT_PLAN_POLICY
 from software_gpu.graphics.framebuffer import Framebuffer
 from software_gpu.graphics.preparation_cache import input_key
@@ -77,6 +78,16 @@ def _implementation():
     return source_id() + implementation_id(__file__)
 
 
+@lru_cache(maxsize=256)
+def _scope(width, height, size, route, axes, cold, triangles, draws, dirty, reused, particles, radius, affinity):
+    # Affinity participates in the memoization key even when the OS changes it
+    # between serial requests on the same renderer.
+    return scope_key(stage="layered-frame", implementation=_implementation(), numpy=np.__version__,
+                     width=width, height=height, tile=size, route=route, axes=axes, cold=cold,
+                     triangles=triangles, draws=draws, dirty=dirty, reused=reused, particles=particles,
+                     radius=radius, affinity=affinity)
+
+
 def _copy_tiles(target, saved, clean, size, span):
     index = 0
     while index < len(clean):
@@ -89,6 +100,11 @@ def _copy_tiles(target, saved, clean, size, span):
         region = (slice(y*size, (y+1)*size), slice(first*size, end*size))
         target.color_buffer[region] = saved.color_buffer[region]
         target.depth_buffer[region] = saved.depth_buffer[region]
+
+
+@lru_cache(maxsize=8)
+def _partial_policy(batch_min_samples):
+    return replace(BATCH_FIRST_POLICY, draw_min_bbox_samples_per_triangle=0, batch_min_samples=batch_min_samples)
 
 
 def _batch_subset(bins, policy):
@@ -182,6 +198,7 @@ class LayeredFrameRenderer:
 
     def render(self, draws, color=(20, 25, 35, 255), depth=1.0, *, particles=()):
         """Start from an explicit clear and return a new (framebuffer, counters)."""
+        started = perf_counter_ns() if self._tuner is not None else 0
         if type(particles) not in (tuple, list) or any(type(p) is not OpaqueParticle for p in particles):
             raise TypeError("particles must be an ordered sequence of opaque disks")
         if type(draws) not in (tuple, list):
@@ -226,13 +243,12 @@ class LayeredFrameRenderer:
                 else:
                     _copy_tiles(image, saved, clean, size, settings.get("copy_span", 1))
                     thresholds = {k: settings[k] for k in PLAN_LEVELS if k in settings}
-                    policy = replace(DEFAULT_PLAN_POLICY, **thresholds) if thresholds else DEFAULT_PLAN_POLICY
+                    policy = plan_for(**thresholds) if thresholds else DEFAULT_PLAN_POLICY
                     for packet, shader, subset in jobs:
                         planned = subset is None
                         job_policy = policy
                         if subset is not None and settings.get("partial_batch"):
-                            job_policy = replace(BATCH_FIRST_POLICY, draw_min_bbox_samples_per_triangle=0,
-                                                 batch_min_samples=policy.batch_min_samples)
+                            job_policy = _partial_policy(policy.batch_min_samples)
                             subset = _batch_subset(subset, job_policy)
                             planned = True
                         rasterize_tiles(image, packet.triangles, shader, size, self._renderer.executor, 1,
@@ -249,6 +265,7 @@ class LayeredFrameRenderer:
                         particle_instances=len(particles))
         levels = {}
         if self._tuner is not None:
+            prepared_at = perf_counter_ns()
             if hit:
                 levels["direct_copy"] = (0, 1)
             if any(subset is not None for _, _, subset in jobs):
@@ -262,12 +279,12 @@ class LayeredFrameRenderer:
                 levels["packed_disks"] = (0, 1)
         if levels:
             defaults = {k: getattr(DEFAULT_PLAN_POLICY, k, 1 if k == "copy_span" else 0) for k in levels}
-            scope = scope_key(stage="layered-frame", implementation=_implementation(), numpy=np.__version__,
-                              width=self._width, height=self._height, tile=size, route=route, axes=list(levels),
-                              cold=self._key is None, triangles=bucket(sum(len(p.triangles) for p, _, _ in jobs)),
-                              draws=bucket(len(draws)), dirty=bucket(len(dirty)), reused=bucket(reused),
-                              particles=bucket(len(particles)), radius=bucket(max((p.radius for p in particles), default=0)))
-            result, counters["refinement"] = self._tuner.run(scope, defaults, levels, execute, _fingerprint)
+            scope = _scope(self._width, self._height, size, route, tuple(levels), self._key is None,
+                           bucket(sum(len(p.triangles) for p, _, _ in jobs)), bucket(len(draws)),
+                           bucket(len(dirty)), bucket(reused), bucket(len(particles)),
+                           bucket(max((p.radius for p in particles), default=0)), affinity_size())
+            result, counters["refinement"] = self._tuner.run(
+                scope, defaults, levels, execute, _fingerprint, timing=(started, prepared_at))
         else:
             result = execute({})
         image, saved = result

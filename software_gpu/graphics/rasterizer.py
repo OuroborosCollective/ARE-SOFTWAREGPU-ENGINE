@@ -5,6 +5,7 @@ early-Z depth testing, and perspective-correct interpolation.
 """
 
 from concurrent.futures import ThreadPoolExecutor
+from time import perf_counter_ns
 from typing import List, Tuple, Dict, Any, Optional
 import numpy as np
 
@@ -77,6 +78,7 @@ class SoftwareRasterizer:
         Tile binning raises ValueError("TILE_CANDIDATE_PAIR_LIMIT") before
         writing pixels if a draw exceeds the tile candidate pair budget.
         """
+        started = perf_counter_ns() if self.coordinate_refiner is not None else None
         device = VirtualGPU.get_current_device()
         device.total_draw_calls += 1
         self.last_learning_receipt = None
@@ -101,7 +103,8 @@ class SoftwareRasterizer:
             triangles, prepared_bins = prepared.triangles, prepared.bins
         if self.local_learner is not None:
             from .learned_tiles import measured_draw
-            self.last_learning_receipt = measured_draw(self, triangles, shader, prepared_bins)
+            timing = (started, perf_counter_ns()) if started is not None else None
+            self.last_learning_receipt = measured_draw(self, triangles, shader, prepared_bins, timing)
             return
         self._draw_prepared(triangles, shader, prepared_bins)
 

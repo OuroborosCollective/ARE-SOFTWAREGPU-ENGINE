@@ -39,6 +39,10 @@ class FrameRefinementTests(unittest.TestCase):
         for ratios in ([300]*7, [109]*8, [300]*6+[99]*2, [100]*8):
             self.assertFalse(decision(samples(ratios)))
         self.assertTrue(decision(samples([110]*7+[90])))
+        self.assertFalse(decision(samples([101]*8)))
+        self.assertTrue(decision(samples([101]*24+[99]*8)))
+        self.assertFalse(decision(samples([101]*23+[99]*9)))
+        self.assertFalse(decision(samples([101, 100]*16)))
 
     def test_private_depth_mismatch_error_and_single_publication(self):
         refiner = CoordinateRefiner(self.learner)
@@ -157,6 +161,53 @@ class FrameRefinementTests(unittest.TestCase):
         custom.draw_mesh(vertices, faces, VertexColorShader())
         self.assertNotIn("refinement", custom.last_learning_receipt)
 
+    def test_successive_adjustments_use_the_last_approved_settings(self):
+        source = Framebuffer(128, 128)
+        scope = '{"test":"chain"}'
+        defaults, levels = {"a": 0, "b": 0}, {"a": (0, 1), "b": (0, 1)}
+        refiner = CoordinateRefiner(self.learner)
+        def run(settings):
+            result = source.copy()
+            for _ in range(80 * (2-settings["a"]-settings["b"])):
+                np.copyto(result.depth_buffer, source.depth_buffer)
+            return result
+        for _ in range(140):
+            refiner.run(scope, defaults, levels, run, fingerprint)
+        profile, = read_profiles(self.learner)
+        approvals = [step for step in profile["history"] if step["outcome"] == "accepted"]
+        self.assertEqual([(s["incumbent"], s["candidate"]) for s in approvals[:2]],
+                         [(defaults, {"a": 1, "b": 0}), ({"a": 1, "b": 0}, {"a": 1, "b": 1})])
+        with patch("software_gpu.refinement.MAX_PROFILES", 1):
+            for other in ('{"other":1}', '{"other":2}'):
+                refiner.run(other, defaults, levels, run, fingerprint)
+        known = [row for row in read_profiles(self.learner) if row["scope"] == {"test": "chain"}]
+        self.assertEqual(known[0]["settings"], {"a": 1, "b": 1})
+        # The admitted private path now fails on a later workload. The
+        # published result must come from the trusted starting configuration.
+        def changed(settings):
+            if settings != defaults:
+                raise ValueError("controlled later input")
+            return source.copy()
+        result, usage = refiner.run(scope, defaults, levels, changed, fingerprint)
+        self.assertEqual(fingerprint(result), fingerprint(source))
+        self.assertEqual(usage["outcome"], "revoked")
+
+    def test_apply_only_on_public_paths_creates_no_database_or_samples(self):
+        from software_gpu.learning import configured_learner
+        with patch.dict(os.environ, ARE_REFINEMENT_MODE="apply"):
+            missing = self.path.with_name("absent.db")
+            with patch.dict(os.environ, ARE_LEARNING_DB=str(missing)):
+                self.assertIsNone(configured_learner())
+                self.assertFalse(missing.exists())
+            for backend in ("tiles", "tiles-plan"):
+                drawing = SoftwareRasterizer(Framebuffer(25, 27), 8, 1, backend)
+                self.addCleanup(drawing.executor.shutdown)
+                drawing.draw_mesh(*quad(0, 0, .8, .2, .5))
+                self.assertEqual(drawing.last_learning_receipt["outcome"], "fixed")
+                self.assertGreater(np.count_nonzero(drawing.fb.depth_buffer < 1), 0)
+        self.assertEqual(self.learner.samples(), [])
+        self.assertEqual(read_profiles(self.learner), [])
+
     def test_resume_from_verified_decision_and_reject_corrupt_evidence(self):
         # A controlled CPU operation and a redundant copy loop exercise the
         # storage contract. Its measured durations are not renderer evidence.
@@ -173,6 +224,18 @@ class FrameRefinementTests(unittest.TestCase):
         self.assertEqual(receipt["outcome"], "accepted")
         approved, = read_profiles(self.learner)
         self.assertEqual(approved["settings"], {"copies": 1})
+        with patch.dict(os.environ, ARE_REFINEMENT_MODE="apply"):
+            freeze = CoordinateRefiner(self.learner)
+            _, applied = freeze.run(scope, defaults, levels, run, fingerprint)
+            self.assertEqual((applied["outcome"], applied["settings"]), ("applied", {"copies": 1}))
+            def later_failure(settings):
+                if settings["copies"] == 1:
+                    raise ValueError("controlled failure after admission")
+                return source.copy()
+            recovered, fallback = freeze.run(scope, defaults, levels, later_failure, fingerprint)
+            self.assertEqual(fingerprint(recovered), fingerprint(source))
+            self.assertEqual(fallback["outcome"], "fallback")
+            self.assertEqual(read_profiles(self.learner), [approved])
         _, resumed = CoordinateRefiner(self.learner).run(scope, defaults, levels, run, fingerprint)
         self.assertEqual(resumed["settings"], {"copies": 1})
         import sqlite3

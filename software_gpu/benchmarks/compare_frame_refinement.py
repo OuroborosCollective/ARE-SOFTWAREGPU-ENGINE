@@ -31,11 +31,11 @@ def _inputs(mode, index, size):
     return scene(index, "camera" if mode == "camera" else "static"), disks
 
 
-def _one_case(mode, size, frames, path):
+def _one_case(mode, size, frames, path, *, frozen=False):
     with patch.dict(os.environ, ARE_LEARNING_DB="off"):
         baseline = LayeredFrameRenderer(size, size)
         reference = SoftwareRasterizer(Framebuffer(size, size), 16, 1, "tiles")
-    with patch.dict(os.environ, ARE_LEARNING_DB=str(path)):
+    with patch.dict(os.environ, ARE_LEARNING_DB=str(path), ARE_REFINEMENT_MODE="apply" if frozen else "learn"):
         tuning = LayeredFrameRenderer(size, size)
     poses = 1 if mode == "static" else 2 if mode == "moving" else 3
     inputs = [_inputs(mode, i, size) for i in range(poses)]
@@ -70,7 +70,7 @@ def _one_case(mode, size, frames, path):
             outcome = step.get("outcome", "fixed")
             if "sample" in step:
                 events.append(dict(frame=i, **step))
-            if outcome == "serving":
+            if outcome in ("serving", "applied", "fixed"):
                 applied.append(times)
             raw.append([pose, *times, outcome, counters["rasterized_tiles"], counters["reused_tiles"]])
     finally:
@@ -114,7 +114,23 @@ def compare(size=128, frames=160):
                   cases={})
     with TemporaryDirectory() as folder:
         for mode in ("static", "moving", "camera", "particles"):
-            report["cases"][mode] = _one_case(mode, size, frames, Path(folder)/(mode+".sqlite"))
+            path = Path(folder)/(mode+".sqlite")
+            training = _one_case(mode, size, frames, path)
+            # New sessions and cold image caches; only the checked SQLite
+            # settings survive. No probes or profile updates are allowed.
+            frozen = _one_case(mode, size, frames, path, frozen=True)
+            if training["profiles"] != frozen["profiles"] or frozen["probes"]:
+                raise RuntimeError("apply-only phase changed the learned profiles")
+            cumulative = sum(r[1]-r[2] for r in training["frames"])
+            balances = [cumulative]
+            for row in frozen["frames"]:
+                balances.append(balances[-1] + row[1] - row[2])
+            last_unpaid = max((i for i, v in enumerate(balances) if v <= 0), default=-1)
+            training["frozen"] = {k: v for k, v in frozen.items() if k not in ("profiles", "reference_hashes", "probes")}
+            training["net_ns_after_training"] = cumulative
+            training["net_ns_after_frozen"] = balances[-1]
+            training["recovered_after_frozen_uses"] = last_unpaid + 1 if balances[-1] > 0 else None
+            report["cases"][mode] = training
     return report
 
 
