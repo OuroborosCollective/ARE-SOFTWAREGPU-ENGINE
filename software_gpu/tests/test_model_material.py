@@ -7,6 +7,7 @@ import unittest
 
 from software_gpu.research.native_symbolic import FLAGS, NATIVE, compiler
 from tools.model_surface_reference import perspective_attribute, cook_torrance
+from tools.unreal_asset_probe import UASSET_MAGIC, inspect_directory
 
 HARNESS = r'''#include "model_material.hpp"
 #include <iomanip>
@@ -50,6 +51,17 @@ int main(){
     std::cout<<"],\"pbr\":["<<color[0]<<','<<color[1]<<','<<color[2]<<"]}\n";
 }
 '''
+
+
+# This is an explicit, documented subset fixture. It is not evidence that the
+# Unreal shader is compiled or executed by ARE; the preflight remains read-only.
+UNREAL_MATERIAL_FIXTURE = {
+    'base_color': [.8, .7, .6],
+    'metallic': .5,
+    'roughness': .7,
+    'normal_map': (1, 128 / 255, 1),
+    'normal_scale': .5,
+}
 
 
 class TestNativeModelMaterial(unittest.TestCase):
@@ -122,6 +134,27 @@ int main() {
                                normal_map=(1,128/255,1),normal_scale=.5)
         for actual,oracle in zip(self.result['pbr'],expected):
             self.assertAlmostEqual(actual,oracle,places=6)
+
+    def test_declared_unreal_material_fixture_has_are_pbr_parity(self):
+        fixture = Path(self.temp.name) / 'unreal-fixture'
+        fixture.mkdir()
+        (fixture / 'Hero_Material.uasset').write_bytes(UASSET_MAGIC + b'fixture-package')
+        (fixture / 'Hero.usf').write_text(
+            '#include "/Engine/Private/Common.ush"\n'
+            'float4 MainPS(float2 uv) { return 1; }\n', encoding='utf-8')
+        receipt = inspect_directory(fixture)
+        self.assertEqual(receipt['recognized_asset_count'], 1)
+        self.assertEqual(receipt['recognized_shader_count'], 1)
+        self.assertFalse(receipt['shader_compilation'])
+        self.assertFalse(receipt['renderer_admission'])
+
+        material = UNREAL_MATERIAL_FIXTURE
+        expected = cook_torrance(
+            material['base_color'], material['metallic'], material['roughness'],
+            [0, 0, 1], [1, 0, 0], [0, 1, 0],
+            normal_map=material['normal_map'], normal_scale=material['normal_scale'])
+        for actual, oracle in zip(self.result['pbr'], expected):
+            self.assertAlmostEqual(actual, oracle, places=6)
 
 
 if __name__=='__main__':
