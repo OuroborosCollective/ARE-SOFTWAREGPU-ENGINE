@@ -37,10 +37,10 @@ The probe does **not**:
 - claim material, mesh, animation or shader semantic equivalence;
 - add a second renderer or asset authority.
 
-`renderer_admission`, `shader_compilation` and `package_parsing` are therefore always `false` in this version. Unsupported, malformed or symlinked inputs fail closed. The receipt contains no wall-clock data and is stable for unchanged bytes and paths.
+`renderer_admission`, `shader_compilation` and `package_parsing` are therefore always `false` in this version. Files with unrecognized extensions are listed in `ignored_files`; malformed recognized artifacts, scan errors, symlinks and budget violations fail closed. The receipt contains no wall-clock data and is stable for unchanged bytes and paths.
 
 A future importer must be a separately versioned contract with explicit engine/package-version support, export-table parsing, resource budgets, shader translation semantics, material mapping, negative fixtures, and full RGBA/depth evidence before it can feed ARE rendering.
 
 ## Material parity test boundary
 
-`software_gpu/tests/test_model_material.py` now carries an explicit Unreal material fixture containing base color, metallic, roughness and normal-map inputs. The test binds the fixture to recognized `.uasset`/`.usf` provenance and compares the resulting ARE native PBR calculation with the independent Cook-Torrance oracle. This proves numerical parity for the declared material-input subset only. It does not prove Unreal shader compilation, Unreal bytecode execution, or semantic equivalence of an arbitrary Unreal material graph.
+`software_gpu/tests/test_model_material.py` uses a synthetic `.uasset`/`.usf` directory to check artifact recognition, and separately compares a declared material-input fixture (base color, metallic, roughness and normal-map inputs) against the independent Cook-Torrance oracle. This proves numerical parity for that declared input subset only; it does not establish that the synthetic package or shader bytes encode or bind to those material parameters. It does not prove Unreal shader compilation, Unreal bytecode execution, or semantic equivalence of an arbitrary Unreal material graph.
