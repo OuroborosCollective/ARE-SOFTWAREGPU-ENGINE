@@ -1,0 +1,105 @@
+import hashlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from tools.unreal_asset_probe import (
+    UASSET_MAGIC,
+    UnrealPreflightError,
+    inspect_directory,
+    main,
+)
+
+
+class UnrealAssetProbeTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def write(self, name, data):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    def test_recognizes_assets_and_shader_sources_with_provenance(self):
+        package = self.write("Content/Characters/Hero_SkeletalMesh.uasset", UASSET_MAGIC + b"package")
+        self.write("Content/Characters/Hero_SkeletalMesh.uexp", b"export")
+        shader = self.write(
+            "Shaders/Hero.usf",
+            b'#include "/Engine/Private/Common.ush"\nfloat4 MainPS(float2 uv) { return 1; }\n',
+        )
+        self.write("Shaders/Common.ush", b"#define HERO_SHADER 1\n")
+        receipt = inspect_directory(self.root)
+        self.assertEqual(receipt["protocol"], "are.unreal-preflight.v1")
+        self.assertEqual(receipt["authority"], "offline-derived")
+        self.assertFalse(receipt["renderer_admission"])
+        self.assertFalse(receipt["shader_compilation"])
+        self.assertEqual(receipt["recognized_asset_count"], 2)
+        self.assertEqual(receipt["recognized_shader_count"], 2)
+        self.assertEqual([item["path"] for item in receipt["files"]], [
+            "Content/Characters/Hero_SkeletalMesh.uasset",
+            "Content/Characters/Hero_SkeletalMesh.uexp",
+            "Shaders/Common.ush",
+            "Shaders/Hero.usf",
+        ])
+        package_record = receipt["assets"][0]
+        self.assertEqual(package_record["signature"], "uasset-package-magic")
+        self.assertEqual(package_record["sha256"], hashlib.sha256(package.read_bytes()).hexdigest())
+        self.assertEqual(receipt["shaders"][1]["source"]["include_count"], 1)
+        self.assertEqual(receipt, json.loads(json.dumps(receipt, sort_keys=True)))
+        self.assertEqual(receipt, inspect_directory(self.root))
+        self.assertEqual(shader.read_bytes()[:8], b'#include')
+
+    def test_shader_bytecode_is_opaque_and_not_executed(self):
+        self.write("DerivedDataCache/Global.ushaderbytecode", b"\x00\x01opaque")
+        receipt = inspect_directory(self.root)
+        self.assertEqual(receipt["shaders"][0]["shader_bytecode"], "opaque-unparsed")
+        self.assertFalse(receipt["shader_compilation"])
+
+    def test_uasset_magic_mismatch_fails_closed(self):
+        self.write("Content/Bad.uasset", b"not-a-uasset")
+        with self.assertRaisesRegex(UnrealPreflightError, "UNREAL_UASSET_MAGIC"):
+            inspect_directory(self.root)
+
+    def test_shader_source_without_unreal_markers_fails_closed(self):
+        self.write("Shaders/Bad.usf", b"plain text without shader markers")
+        with self.assertRaisesRegex(UnrealPreflightError, "UNREAL_SHADER_SOURCE_MARKERS"):
+            inspect_directory(self.root)
+
+    def test_unknown_files_are_ignored_and_sorted(self):
+        self.write("z.txt", b"ignored")
+        self.write("a.json", b"ignored")
+        receipt = inspect_directory(self.root)
+        self.assertEqual(receipt["files"], [])
+        self.assertEqual(receipt["ignored_files"], ["a.json", "z.txt"])
+
+    def test_symlink_is_rejected(self):
+        target = self.write("target.uasset", UASSET_MAGIC + b"package")
+        link = self.root / "link.uasset"
+        link.symlink_to(target)
+        with self.assertRaisesRegex(UnrealPreflightError, "UNREAL_SYMLINK_UNSUPPORTED"):
+            inspect_directory(self.root)
+
+    def test_cli_writes_receipt_without_rewriting_input(self):
+        source = self.write("Content/Hero.uasset", UASSET_MAGIC + b"package")
+        before = source.read_bytes()
+        output = self.root / "receipt.json"
+        self.assertEqual(main([str(self.root), "--output", str(output)]), 0)
+        self.assertEqual(source.read_bytes(), before)
+        self.assertEqual(json.loads(output.read_text())["protocol"], "are.unreal-preflight.v1")
+
+    def test_cli_rejects_missing_directory(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+
+        error = StringIO()
+        with redirect_stderr(error):
+            self.assertEqual(main([str(self.root / "missing")]), 2)
+        self.assertIn("UNREAL_PREFLIGHT_REJECTED", error.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
