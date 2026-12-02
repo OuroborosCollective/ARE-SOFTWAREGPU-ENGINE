@@ -173,7 +173,9 @@ def inspect_directory(root_dir: str | Path) -> dict:
     Recognition is deliberately extension/signature based. No file is changed,
     no package export is interpreted, and no shader is compiled or executed.
     """
-    root = Path(root_dir).resolve(strict=True)
+    root_path = Path(root_dir)
+    _need(not root_path.is_symlink(), "UNREAL_ROOT_INVALID")
+    root = root_path.resolve(strict=True)
     records = []
     ignored = []
     total_bytes = 0

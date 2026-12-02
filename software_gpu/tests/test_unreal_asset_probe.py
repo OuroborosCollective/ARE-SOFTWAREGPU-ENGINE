@@ -86,6 +86,15 @@ class UnrealAssetProbeTest(unittest.TestCase):
         with self.assertRaisesRegex(UnrealPreflightError, "UNREAL_SYMLINK_UNSUPPORTED"):
             inspect_directory(self.root)
 
+    def test_symlink_root_is_rejected_before_resolution(self):
+        target = self.root / "target"
+        target.mkdir()
+        (target / "Hero.uasset").write_bytes(UASSET_MAGIC + b"package")
+        alias = self.root / "alias"
+        alias.symlink_to(target, target_is_directory=True)
+        with self.assertRaisesRegex(UnrealPreflightError, "UNREAL_ROOT_INVALID"):
+            inspect_directory(alias)
+
     def test_scan_permission_error_fails_closed(self):
         def inaccessible(_root, *, onerror, followlinks):
             onerror(PermissionError("inaccessible subtree"))
