@@ -44,7 +44,7 @@ def _bbox_bucket(triangles, width, height):
     return bucket(int(area / count)) if count else 0
 
 
-def measured_draw(renderer, triangles, shader, prepared_bins):
+def measured_draw(renderer, triangles, shader, prepared_bins, timing=None):
     fb = renderer.fb
     shader_type = type(shader)
     variant = None
@@ -73,9 +73,26 @@ def measured_draw(renderer, triangles, shader, prepared_bins):
                     triangles=bucket(len(triangles)), bbox=_bbox_bucket(triangles, fb.width, fb.height) if variant else None,
                     tile=renderer.tile_size, workers=renderer.num_threads)
     if variant is None:
+        eligible = (renderer.coordinate_refiner is not None and triangles and type(fb) is Framebuffer
+                    and renderer.plan_policy is None)
+        if eligible:
+            from .plan_refinement import pure_color, refined_plan_draw
+            eligible = pure_color(shader)
+
         def observe(_):
+            if eligible:
+                return refined_plan_draw(renderer, triangles, shader, prepared_bins,
+                                         _bbox_bucket(triangles, fb.width, fb.height), timing)
             renderer._draw_prepared(triangles, shader, prepared_bins)
-        _, receipt = renderer.local_learner.execute(key, observe)
+            return None
+
+        if eligible and renderer.coordinate_refiner.frozen:
+            detail = observe(False)
+            served = "candidate" if detail["outcome"] == "applied" else "reference"
+            return {"scope": key, "outcome": detail["outcome"], "served": served, "refinement": detail}
+        detail, receipt = renderer.local_learner.execute(key, observe)
+        if detail is not None:
+            receipt["refinement"] = detail
         return receipt
 
     def run(alternative):

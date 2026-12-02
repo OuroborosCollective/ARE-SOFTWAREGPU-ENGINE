@@ -53,13 +53,17 @@ def _host_id():
     return hashlib.sha256(repr(identity).encode()).hexdigest()[:20]
 
 
+def affinity_size():
+    try:
+        return len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        return os.cpu_count()
+
+
 def scope_key(**fields):
     # Local machine identity is hashed. Asset names and paths are not features.
     fields["host"] = _host_id()
-    try:
-        fields["cpu_count"] = len(os.sched_getaffinity(0))
-    except (AttributeError, OSError):
-        fields["cpu_count"] = os.cpu_count()
+    fields["cpu_count"] = affinity_size()
     return json.dumps(fields, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
@@ -105,7 +109,9 @@ class Model:
 
 class LocalLearner:
     """SQLite serializes updates after measurement. No lock is held while rendering."""
-    def __init__(self, path, *, create=True):
+    def __init__(self, path, *, create=True, apply_only=False):
+        self.apply_only = apply_only
+        self._apply_blocked = set()
         self.path = Path(path).expanduser().resolve()
         if not create:
             with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True)) as conn:
@@ -132,6 +138,8 @@ class LocalLearner:
             conn.execute("PRAGMA user_version = 1")
 
     def _connect(self):
+        if self.apply_only:
+            return sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=2)
         return sqlite3.connect(self.path, timeout=2)
 
     @staticmethod
@@ -178,9 +186,10 @@ class LocalLearner:
             times[alternative] = max(1, perf_counter_ns() - start)
             return result
 
-        probe = (fingerprint is not None and not model.blocked and
+        probe = (not self.apply_only and fingerprint is not None and not model.blocked and
                  (model.pairs < MIN_PAIRS or model.runs % RECHECK_INTERVAL == 0))
-        use_candidate = fingerprint is not None and model.prefers_candidate() and not probe
+        use_candidate = (fingerprint is not None and not probe and key not in self._apply_blocked
+                         and model.prefers_candidate())
         outcome = "single" if fingerprint is not None else "observe"
         reference = None
         has_reference = False
@@ -196,6 +205,8 @@ class LocalLearner:
                 # Candidate work is private. A failing reference still propagates to the caller.
                 warnings.warn(f"ARE candidate rejected: {type(exc).__name__}", RuntimeWarning)
                 outcome = "candidate-error"
+                if self.apply_only:
+                    self._apply_blocked.add(key)
                 use_candidate = False
         if use_candidate:
             result = candidate
@@ -208,6 +219,10 @@ class LocalLearner:
             publish(result)
         served = "candidate" if use_candidate else "reference"
         receipt = {"scope": key, "outcome": outcome, "served": served}
+        if self.apply_only:
+            if outcome != "candidate-error":
+                receipt["outcome"] = "applied" if use_candidate else "fixed"
+            return result, receipt
         try:
             receipt["sample_id"] = self._record(key, outcome, served, times, hashes)
         except sqlite3.Error as exc:
@@ -228,8 +243,8 @@ class LocalLearner:
 
 
 @lru_cache(maxsize=8)
-def _learner(path):
-    return LocalLearner(path)
+def _learner(path, apply_only):
+    return LocalLearner(path, create=not apply_only, apply_only=apply_only)
 
 
 def configured_learner():
@@ -238,9 +253,10 @@ def configured_learner():
         return None
     path = Path(setting).expanduser() if setting else default_db()
     try:
-        if not setting and not path.is_file():
+        apply_only = os.environ.get("ARE_REFINEMENT_MODE") == "apply"
+        if (not setting or apply_only) and not path.is_file():
             return None
-        return _learner(str(path.resolve()))
+        return _learner(str(path.resolve()), apply_only)
     except (OSError, sqlite3.Error, ValueError) as exc:
         warnings.warn(f"ARE learning disabled: {exc}", RuntimeWarning)
         return None
@@ -248,7 +264,7 @@ def configured_learner():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["enable", "status", "dataset"])
+    parser.add_argument("action", choices=["enable", "status", "dataset", "refinements"])
     parser.add_argument("--db", type=Path)
     parser.add_argument("--limit", type=int, default=50, help="Maximum number of recent dataset rows")
     args = parser.parse_args(argv)
@@ -260,6 +276,9 @@ def main(argv=None):
     if args.action == "dataset":
         for sample in learner.samples(args.limit):
             print(json.dumps(sample, sort_keys=True))
+    elif args.action == "refinements":
+        from .refinement import read_profiles
+        print(json.dumps(read_profiles(learner), indent=2))
     else:
         print(json.dumps({"database": str(learner.path), "profiles": learner.status()}, indent=2))
 

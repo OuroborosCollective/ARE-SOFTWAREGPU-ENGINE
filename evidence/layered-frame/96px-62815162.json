@@ -1,0 +1,1084 @@
+{
+  "revision": "628151621f99879b76db4a12478c5ca4c3893c8c",
+  "numpy": "2.3.5",
+  "python": "3.12.14",
+  "host": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "width": 96,
+  "height": 96,
+  "workers": 1,
+  "frames_per_case": 15,
+  "cases": {
+    "static": {
+      "cold": {
+        "index": 0,
+        "milliseconds": {
+          "layered": 19.880722,
+          "tiles": 26.166197,
+          "tiles-plan": 20.53271
+        },
+        "counters": {
+          "route": "tiles",
+          "rasterized_tiles": 36,
+          "reused_tiles": 0,
+          "particle_instances": 0
+        },
+        "rgba_sha256": "cb03fce6f52e3f655489cc5e174bcce1167cdbcc543288ef8a642f397774da0e",
+        "depth_sha256": "937da2a64986d0816504a9e476909387becad5a7f24d98d9268fdd9bf4addb7c"
+      },
+      "frames": [
+        {
+          "index": 1,
+          "milliseconds": {
+            "tiles": 20.758615,
+            "tiles-plan": 15.312756,
+            "layered": 0.378002
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "cb03fce6f52e3f655489cc5e174bcce1167cdbcc543288ef8a642f397774da0e",
+          "depth_sha256": "937da2a64986d0816504a9e476909387becad5a7f24d98d9268fdd9bf4addb7c"
+        },
+        {
+          "index": 2,
+          "milliseconds": {
+            "tiles-plan": 14.206051,
+            "layered": 0.300627,
+            "tiles": 22.144575
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "cb03fce6f52e3f655489cc5e174bcce1167cdbcc543288ef8a642f397774da0e",
+          "depth_sha256": "937da2a64986d0816504a9e476909387becad5a7f24d98d9268fdd9bf4addb7c"
+        },
+        {
+          "index": 3,
+          "milliseconds": {
+            "layered": 0.320987,
+            "tiles": 21.419156,
+            "tiles-plan": 13.966797
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "cb03fce6f52e3f655489cc5e174bcce1167cdbcc543288ef8a642f397774da0e",
+          "depth_sha256": "937da2a64986d0816504a9e476909387becad5a7f24d98d9268fdd9bf4addb7c"
+        },
+        {
+          "index": 4,
+          "milliseconds": {
+            "tiles": 20.906254,
+            "tiles-plan": 14.828987,
+            "layered": 0.275119
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "cb03fce6f52e3f655489cc5e174bcce1167cdbcc543288ef8a642f397774da0e",
+          "depth_sha256": "937da2a64986d0816504a9e476909387becad5a7f24d98d9268fdd9bf4addb7c"
+        },
+        {
+          "index": 5,
+          "milliseconds": {
+            "tiles-plan": 14.932341,
+            "layered": 0.361777,
+            "tiles": 21.082777
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "cb03fce6f52e3f655489cc5e174bcce1167cdbcc543288ef8a642f397774da0e",
+          "depth_sha256": "937da2a64986d0816504a9e476909387becad5a7f24d98d9268fdd9bf4addb7c"
+        },
+        {
+          "index": 6,
+          "milliseconds": {
+            "layered": 0.259155,
+            "tiles": 20.53944,
+            "tiles-plan": 14.707606
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "cb03fce6f52e3f655489cc5e174bcce1167cdbcc543288ef8a642f397774da0e",
+          "depth_sha256": "937da2a64986d0816504a9e476909387becad5a7f24d98d9268fdd9bf4addb7c"
+        },
+        {
+          "index": 7,
+          "milliseconds": {
+            "tiles": 21.770409,
+            "tiles-plan": 17.269312,
+            "layered": 0.319545
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "cb03fce6f52e3f655489cc5e174bcce1167cdbcc543288ef8a642f397774da0e",
+          "depth_sha256": "937da2a64986d0816504a9e476909387becad5a7f24d98d9268fdd9bf4addb7c"
+        },
+        {
+          "index": 8,
+          "milliseconds": {
+            "tiles-plan": 15.545641,
+            "layered": 0.290822,
+            "tiles": 20.59339
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "cb03fce6f52e3f655489cc5e174bcce1167cdbcc543288ef8a642f397774da0e",
+          "depth_sha256": "937da2a64986d0816504a9e476909387becad5a7f24d98d9268fdd9bf4addb7c"
+        },
+        {
+          "index": 9,
+          "milliseconds": {
+            "layered": 0.261308,
+            "tiles": 20.686608,
+            "tiles-plan": 14.873503
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "cb03fce6f52e3f655489cc5e174bcce1167cdbcc543288ef8a642f397774da0e",
+          "depth_sha256": "937da2a64986d0816504a9e476909387becad5a7f24d98d9268fdd9bf4addb7c"
+        },
+        {
+          "index": 10,
+          "milliseconds": {
+            "tiles": 20.561492,
+            "tiles-plan": 15.705039,
+            "layered": 0.2692
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "cb03fce6f52e3f655489cc5e174bcce1167cdbcc543288ef8a642f397774da0e",
+          "depth_sha256": "937da2a64986d0816504a9e476909387becad5a7f24d98d9268fdd9bf4addb7c"
+        },
+        {
+          "index": 11,
+          "milliseconds": {
+            "tiles-plan": 15.145578,
+            "layered": 0.259045,
+            "tiles": 22.130613
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "cb03fce6f52e3f655489cc5e174bcce1167cdbcc543288ef8a642f397774da0e",
+          "depth_sha256": "937da2a64986d0816504a9e476909387becad5a7f24d98d9268fdd9bf4addb7c"
+        },
+        {
+          "index": 12,
+          "milliseconds": {
+            "layered": 0.257743,
+            "tiles": 22.077594,
+            "tiles-plan": 14.989085
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "cb03fce6f52e3f655489cc5e174bcce1167cdbcc543288ef8a642f397774da0e",
+          "depth_sha256": "937da2a64986d0816504a9e476909387becad5a7f24d98d9268fdd9bf4addb7c"
+        },
+        {
+          "index": 13,
+          "milliseconds": {
+            "tiles": 21.018952,
+            "tiles-plan": 16.203164,
+            "layered": 0.305584
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "cb03fce6f52e3f655489cc5e174bcce1167cdbcc543288ef8a642f397774da0e",
+          "depth_sha256": "937da2a64986d0816504a9e476909387becad5a7f24d98d9268fdd9bf4addb7c"
+        },
+        {
+          "index": 14,
+          "milliseconds": {
+            "tiles-plan": 16.389696,
+            "layered": 0.263752,
+            "tiles": 22.170583
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "cb03fce6f52e3f655489cc5e174bcce1167cdbcc543288ef8a642f397774da0e",
+          "depth_sha256": "937da2a64986d0816504a9e476909387becad5a7f24d98d9268fdd9bf4addb7c"
+        },
+        {
+          "index": 15,
+          "milliseconds": {
+            "layered": 1.837529,
+            "tiles": 22.310661,
+            "tiles-plan": 15.476239
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "cb03fce6f52e3f655489cc5e174bcce1167cdbcc543288ef8a642f397774da0e",
+          "depth_sha256": "937da2a64986d0816504a9e476909387becad5a7f24d98d9268fdd9bf4addb7c"
+        }
+      ],
+      "median_ms": {
+        "layered": 0.290822,
+        "tiles": 21.082777,
+        "tiles-plan": 15.145578
+      }
+    },
+    "moving": {
+      "cold": {
+        "index": 0,
+        "milliseconds": {
+          "layered": 19.345916,
+          "tiles": 26.927679,
+          "tiles-plan": 21.446667
+        },
+        "counters": {
+          "route": "tiles",
+          "rasterized_tiles": 36,
+          "reused_tiles": 0,
+          "particle_instances": 0
+        },
+        "rgba_sha256": "cb03fce6f52e3f655489cc5e174bcce1167cdbcc543288ef8a642f397774da0e",
+        "depth_sha256": "937da2a64986d0816504a9e476909387becad5a7f24d98d9268fdd9bf4addb7c"
+      },
+      "frames": [
+        {
+          "index": 1,
+          "milliseconds": {
+            "tiles": 22.999994,
+            "tiles-plan": 14.773545,
+            "layered": 2.597759
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 2,
+            "reused_tiles": 34,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "152d21e7c08da2b728feca0aee547e960a953a0da6cbce37dcf46b732cfb542d",
+          "depth_sha256": "4461c8c5a8c46eb839da96ec99cd7b761f6c22035a06813306a85a1fcb8f945e"
+        },
+        {
+          "index": 2,
+          "milliseconds": {
+            "tiles-plan": 16.22426,
+            "layered": 2.913638,
+            "tiles": 22.480613
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 2,
+            "reused_tiles": 34,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "4b0ce196945fc0ba144b3579a0c1ee4c313efbb619c76b277f153a6c878fb982",
+          "depth_sha256": "37d824561e2b2d821ac832043504cd37421a518e49da09fcbf98940963672ae2"
+        },
+        {
+          "index": 3,
+          "milliseconds": {
+            "layered": 3.151131,
+            "tiles": 21.79855,
+            "tiles-plan": 15.990162
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 3,
+            "reused_tiles": 33,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "4e74b00d88b9122124af797df5b7aa5be24158da8daf9ce270edc16a47d5c54e",
+          "depth_sha256": "7fdb64ce55c17d10f5c65f8c011cb42649fe9bdf76f8c5cfd64076812943ea25"
+        },
+        {
+          "index": 4,
+          "milliseconds": {
+            "tiles": 26.827289,
+            "tiles-plan": 16.740667,
+            "layered": 2.731207
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 2,
+            "reused_tiles": 34,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "95845287a79c932aba19b426a2bc0c42d72cae568f3c4be18540c790194b9a23",
+          "depth_sha256": "2e66708d56db1b89885eba230aac0e3297aee3d16f36cffbac2c773ef46123e2"
+        },
+        {
+          "index": 5,
+          "milliseconds": {
+            "tiles-plan": 14.506609,
+            "layered": 2.575907,
+            "tiles": 22.438981
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 2,
+            "reused_tiles": 34,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "c275627f5cc9cfa7357996831d2714375653c2a531e255b65de906f718535049",
+          "depth_sha256": "859cd6c118a69ae62d7af1af6bb78c76862f389b9f1f7d76efeec33e3339d84e"
+        },
+        {
+          "index": 6,
+          "milliseconds": {
+            "layered": 3.145963,
+            "tiles": 20.996619,
+            "tiles-plan": 15.39648
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 2,
+            "reused_tiles": 34,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "aa2978ac146a4bea46e9f12f14207b3bf1debc1652feb650e013c5e1e82ceef6",
+          "depth_sha256": "0b89a781c93d9d31636b5e9c7cb0b350a0b2ef43c567a9450a93efa0e74e31ca"
+        },
+        {
+          "index": 7,
+          "milliseconds": {
+            "tiles": 21.83261,
+            "tiles-plan": 16.132794,
+            "layered": 5.663082
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 3,
+            "reused_tiles": 33,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "6a63b62063ad4afc48d844df17e0c01a33c47ffd28a6fee9d1eb84dc3e224a49",
+          "depth_sha256": "1be8fa0d3ab55fb3284368bf9d025ce3a37ddd820f171586c547791c63c9b1a3"
+        },
+        {
+          "index": 8,
+          "milliseconds": {
+            "tiles-plan": 15.258365,
+            "layered": 2.808132,
+            "tiles": 21.771079
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 2,
+            "reused_tiles": 34,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "b4b2d39a3ced4fe526589c9062ebe3719d29014566c5eb7cc7f49bc380000ce7",
+          "depth_sha256": "e6231f0d2cdf9ca16e4911a0149bef1f54ddd824284db3084b7b9418e844612a"
+        },
+        {
+          "index": 9,
+          "milliseconds": {
+            "layered": 2.560994,
+            "tiles": 21.631472,
+            "tiles-plan": 15.356691
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 2,
+            "reused_tiles": 34,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "18dad2ddd6608956bdeeaa5a9354e96fcc11f3476fcc8a0b9c9bdecff3dbafdf",
+          "depth_sha256": "60fa2697c98d9d12611b0cdfd03b76abc1e712e96861cbe65769e5df72377ea7"
+        },
+        {
+          "index": 10,
+          "milliseconds": {
+            "tiles": 23.144049,
+            "tiles-plan": 15.304333,
+            "layered": 2.859908
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 2,
+            "reused_tiles": 34,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "c591264890032cbee224d7d13f4b87ac3364c04b32fce9db584d3f4901bdb0c6",
+          "depth_sha256": "6ba93dcab9cb296eba4e3860d8ca422c6b76a7b2ad1d72a5622694db142a5646"
+        },
+        {
+          "index": 11,
+          "milliseconds": {
+            "tiles-plan": 15.262331,
+            "layered": 2.955861,
+            "tiles": 21.592564
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 3,
+            "reused_tiles": 33,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "b87ba1ee4aae6ae87abd4011118aa5a52b33990d4572a9bc70bd347de08ba951",
+          "depth_sha256": "9387996daccdbc7e68580a035f6db5b661a5bdc2b700bdc07ff361b972e3e4f4"
+        },
+        {
+          "index": 12,
+          "milliseconds": {
+            "layered": 2.881971,
+            "tiles": 21.964807,
+            "tiles-plan": 15.009245
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 2,
+            "reused_tiles": 34,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "37f071507f8f119959850b6f45c58b0b02f0cb99e891f63a2d358c22d8979e3c",
+          "depth_sha256": "98d0c55298707368d30f4f3d1bbad16db11c209267dee68f85ebdefbcd3d0626"
+        },
+        {
+          "index": 13,
+          "milliseconds": {
+            "tiles": 21.477242,
+            "tiles-plan": 14.809008,
+            "layered": 2.637297
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 2,
+            "reused_tiles": 34,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "5b72bdb57d3189159de698bb01d9b50c177fbaad4582ea0258921b8ae48b6c5d",
+          "depth_sha256": "81ab48b12592a2261063ded3aa69cb996f9e159de3a8477534747ea418119d7b"
+        },
+        {
+          "index": 14,
+          "milliseconds": {
+            "tiles-plan": 15.385133,
+            "layered": 2.705008,
+            "tiles": 22.3499
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 2,
+            "reused_tiles": 34,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "d006088ba57e41662e918cf8863ef727d999024b3e24d96a3d96d62a399592bc",
+          "depth_sha256": "cc87be5dbbd230ebf9a703a630c790f26386b55545ba8335ec64a9a20f249b1f"
+        },
+        {
+          "index": 15,
+          "milliseconds": {
+            "layered": 2.34263,
+            "tiles": 21.847313,
+            "tiles-plan": 15.123585
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 2,
+            "reused_tiles": 34,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "73d63c76fc6b890019826909c36d31722547ea3548c3597843e11f6fbc9af49a",
+          "depth_sha256": "76d52b40fcd41107da4a261c5fae52ba36cd57d564dd2951b153aef507c34fa9"
+        }
+      ],
+      "median_ms": {
+        "layered": 2.808132,
+        "tiles": 21.847313,
+        "tiles-plan": 15.304333
+      }
+    },
+    "camera": {
+      "cold": {
+        "index": 0,
+        "milliseconds": {
+          "layered": 18.471098,
+          "tiles": 28.633793,
+          "tiles-plan": 19.40194
+        },
+        "counters": {
+          "route": "tiles",
+          "rasterized_tiles": 36,
+          "reused_tiles": 0,
+          "particle_instances": 0
+        },
+        "rgba_sha256": "cb03fce6f52e3f655489cc5e174bcce1167cdbcc543288ef8a642f397774da0e",
+        "depth_sha256": "937da2a64986d0816504a9e476909387becad5a7f24d98d9268fdd9bf4addb7c"
+      },
+      "frames": [
+        {
+          "index": 1,
+          "milliseconds": {
+            "tiles": 25.731,
+            "tiles-plan": 18.968637,
+            "layered": 19.293148
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 36,
+            "reused_tiles": 0,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "3d92f8b86f70f0df323760f5c2914227584f0f705f114a077d7b584e3879128d",
+          "depth_sha256": "30876e2287eaf68a26aa0b7adbb74cb40afc14667cc4ab036c3dae9b391da10d"
+        },
+        {
+          "index": 2,
+          "milliseconds": {
+            "tiles-plan": 23.592354,
+            "layered": 21.476692,
+            "tiles": 28.48346
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 36,
+            "reused_tiles": 0,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "ea65ff2cf32ae73a84936a31ca40923c2782beeab66f6276b23fc6542355f7e1",
+          "depth_sha256": "f69a2a4ed04ca907a3cea80ab7cd231c0ffba924fbb9470262a099a180556ae6"
+        },
+        {
+          "index": 3,
+          "milliseconds": {
+            "layered": 23.053334,
+            "tiles": 27.380712,
+            "tiles-plan": 26.168661
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 36,
+            "reused_tiles": 0,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "3bdad1fe45b5c93cb27b3597ca99d51dccacd5683b93d583e88e0158623aeb17",
+          "depth_sha256": "a171f1affd30c5b89b9f17248f9c8bb352bb776e5be6e535ffd8c4a2504fe7d4"
+        },
+        {
+          "index": 4,
+          "milliseconds": {
+            "tiles": 27.131522,
+            "tiles-plan": 25.924929,
+            "layered": 23.661376
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 36,
+            "reused_tiles": 0,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "702fdc39b93d71096535eedffa33598fc5c19c994508b46eacc04002a2cfe313",
+          "depth_sha256": "8f732e1a93fe1739d0b9a4e157ceef2df9ffeff88f82ed80ff4fd6972a30c977"
+        },
+        {
+          "index": 5,
+          "milliseconds": {
+            "tiles-plan": 23.953221,
+            "layered": 23.183808,
+            "tiles": 41.726271
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 36,
+            "reused_tiles": 0,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "e4d18a525b8c0941105cfc449237aa693d75457cd9ec5b27eb8021d72bdca863",
+          "depth_sha256": "1aa4738ed50b2debbcbacabd20de02fb567c07ef305c0338f58f29b9e44861e0"
+        },
+        {
+          "index": 6,
+          "milliseconds": {
+            "layered": 29.383386,
+            "tiles": 37.826883,
+            "tiles-plan": 26.072739
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 36,
+            "reused_tiles": 0,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "1bfe568569d3777b7b08057a921a83ea6d1be9a9656711a426a64c79c19b3e3b",
+          "depth_sha256": "5f5874994c940cafaf574f721ab00497bb5fece213101a676e125b031c7d2e27"
+        },
+        {
+          "index": 7,
+          "milliseconds": {
+            "tiles": 32.096937,
+            "tiles-plan": 20.809592,
+            "layered": 19.448389
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 36,
+            "reused_tiles": 0,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "eb16171a890cb4a19a8835f79c997d02562ff58a613709f04751b86fa4e787fb",
+          "depth_sha256": "16f15f61f5ec756dda5dd6c0d4f80f89504949780f5f64e68bd700fdb1a0256c"
+        },
+        {
+          "index": 8,
+          "milliseconds": {
+            "tiles-plan": 19.023097,
+            "layered": 18.492249,
+            "tiles": 24.231013
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 36,
+            "reused_tiles": 0,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "d3c9ff4c519078d0ac16a16b9dc749aebe08edbf210b43131dc1dd94c06c6cfb",
+          "depth_sha256": "8bc91f4d723d4eb2d6f82219fc049ded712847d587494668efd681fca284064d"
+        },
+        {
+          "index": 9,
+          "milliseconds": {
+            "layered": 18.577035,
+            "tiles": 24.391251,
+            "tiles-plan": 19.533175
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 36,
+            "reused_tiles": 0,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "6902026ddd16f8a93c6a394321a9944e51edab1909e99bc6af71174a982adc21",
+          "depth_sha256": "b5c62d37508071c18508888160884eed5247d721cb98cd58870374d973a8b5d4"
+        },
+        {
+          "index": 10,
+          "milliseconds": {
+            "tiles": 26.091957,
+            "tiles-plan": 35.243962,
+            "layered": 24.162802
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 36,
+            "reused_tiles": 0,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "94502e0219616849c4a952639cd9a53b69df1a57f07ebd780821f98c0367011f",
+          "depth_sha256": "9f025bfb90bea9f3d7037558aa8cd0d535356091375d1799456b40f4bf7cd7ca"
+        },
+        {
+          "index": 11,
+          "milliseconds": {
+            "tiles-plan": 24.712278,
+            "layered": 21.552524,
+            "tiles": 25.711862
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 36,
+            "reused_tiles": 0,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "9e9674a789718a0bb6c4d7714ff954833471aebccbc216f6a5a9b48575ba3f4a",
+          "depth_sha256": "ecf514db57c3ebbe151f9d271e3b0a2f3e17bf27c105a92b8bbda5d0fc4b4c0a"
+        },
+        {
+          "index": 12,
+          "milliseconds": {
+            "layered": 21.445485,
+            "tiles": 29.604675,
+            "tiles-plan": 35.252274
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 36,
+            "reused_tiles": 0,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "07a08a229893644f5452fccc93f9885713c6b8eca529c3ed1c46f8f89c474fee",
+          "depth_sha256": "4049cb3884bd441eafebf73dd3b4d1f536f065efab9f66b7dada1c57751eaffa"
+        },
+        {
+          "index": 13,
+          "milliseconds": {
+            "tiles": 29.646748,
+            "tiles-plan": 21.781855,
+            "layered": 20.379142
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 36,
+            "reused_tiles": 0,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "8a6ea897e58d3a3c26a7e438df7e24e6b07e473af3215d74b684b6b2a0fb902f",
+          "depth_sha256": "62b0a7ef20a2bc5d5e874a7ae27e1c757a6420f238f6627e2e395689bf574623"
+        },
+        {
+          "index": 14,
+          "milliseconds": {
+            "tiles-plan": 21.531253,
+            "layered": 20.402266,
+            "tiles": 25.007676
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 36,
+            "reused_tiles": 0,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "bf641dbe74db017493bea1678bc607be07bfde36369886a41788952571faff73",
+          "depth_sha256": "83079ecd6d8b274f892fa820236f09b0ce13941440071a01e42db40fb7079627"
+        },
+        {
+          "index": 15,
+          "milliseconds": {
+            "layered": 19.312478,
+            "tiles": 23.795296,
+            "tiles-plan": 20.162931
+          },
+          "counters": {
+            "route": "tiles",
+            "rasterized_tiles": 36,
+            "reused_tiles": 0,
+            "particle_instances": 0
+          },
+          "rgba_sha256": "aa25e7bf09dda9ebd922bb7f4369e484a08d2631a09a9fd2b05aec17079aad67",
+          "depth_sha256": "2a0d27209212bafef16552df96a5ec3bcb5bb07bb0f4e9c8b94390957da5eb28"
+        }
+      ],
+      "median_ms": {
+        "layered": 21.445485,
+        "tiles": 27.131522,
+        "tiles-plan": 23.592354
+      }
+    },
+    "particles": {
+      "cold": {
+        "index": 0,
+        "milliseconds": {
+          "layered": 18.167386,
+          "tiles": 26.422679,
+          "tiles-plan": 24.066529
+        },
+        "counters": {
+          "route": "tiles",
+          "rasterized_tiles": 36,
+          "reused_tiles": 0,
+          "particle_instances": 24
+        },
+        "rgba_sha256": "97365bd2f743d363381713cb8b0f7a4124a80991bf8a234dc78890c86c7524f2",
+        "depth_sha256": "c8ac3ac1af069cac534470c89a3a5969355150cc24c9192ad255a1dab46babd7"
+      },
+      "frames": [
+        {
+          "index": 1,
+          "milliseconds": {
+            "tiles": 20.603214,
+            "tiles-plan": 18.300063,
+            "layered": 0.901529
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 24
+          },
+          "rgba_sha256": "ea128ac77b1021a7dfc7d7828e96de30ee8ddf1ca37becb3cf2ab3141246cea9",
+          "depth_sha256": "0dac82aba4cc9b616d02c2d5053458f79209807b41c914c9b629903978381bb4"
+        },
+        {
+          "index": 2,
+          "milliseconds": {
+            "tiles-plan": 15.804206,
+            "layered": 0.405713,
+            "tiles": 20.846285
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 24
+          },
+          "rgba_sha256": "8265be8999346ea33ee48a30c36a17abc20132d7b20f483f6203c5ba025af869",
+          "depth_sha256": "414670f78aa0a7337245529a3349a2e70a36da1662af098ad112c0bae30890ad"
+        },
+        {
+          "index": 3,
+          "milliseconds": {
+            "layered": 0.512672,
+            "tiles": 20.859165,
+            "tiles-plan": 14.600107
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 24
+          },
+          "rgba_sha256": "80c02d5f86a96fbc1548441cd65b15d942df23dca135875cd2b42e2270d4738f",
+          "depth_sha256": "163a91a4efbc52622a54e46612e05323c409795dd4a049e552628214ae4cd9de"
+        },
+        {
+          "index": 4,
+          "milliseconds": {
+            "tiles": 20.74187,
+            "tiles-plan": 15.14029,
+            "layered": 0.407525
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 24
+          },
+          "rgba_sha256": "8cd0382a22c72578bb0899e04faabd041c57171fe7b13dafe392a4a3379fdda3",
+          "depth_sha256": "b37e16b38c4450fd4333c3b7a992945a44ee7dbde154ba6d858372960ee29ebd"
+        },
+        {
+          "index": 5,
+          "milliseconds": {
+            "tiles-plan": 19.075465,
+            "layered": 0.416028,
+            "tiles": 21.758971
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 24
+          },
+          "rgba_sha256": "a723ec36714f83277a01a4b576a9eb0c8c870d4852a4498d36265eacb2b2b510",
+          "depth_sha256": "e915bd87fed3bd44d60a9ccbc704fc66e79928faabbeffc43528124c68529457"
+        },
+        {
+          "index": 6,
+          "milliseconds": {
+            "layered": 0.442808,
+            "tiles": 25.896287,
+            "tiles-plan": 16.445749
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 24
+          },
+          "rgba_sha256": "9d863180a252ae5a5755a52a96e62f2dd7ab95f9eff0e0692dae2a0e24ef1e76",
+          "depth_sha256": "0c43c64e13b02ba7665ca8041703409f738e2871d79d92eb67a81d258e192edf"
+        },
+        {
+          "index": 7,
+          "milliseconds": {
+            "tiles": 22.106757,
+            "tiles-plan": 15.343221,
+            "layered": 0.46471
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 24
+          },
+          "rgba_sha256": "92524c94bb9559ae70b40df5f0e440cd8d9ee72ff07c955dbc07e370946e170c",
+          "depth_sha256": "99043390c2e7fa7bca7f9795b53707b7133bf09fd6a8140e5d54fabf76a3d4e5"
+        },
+        {
+          "index": 8,
+          "milliseconds": {
+            "tiles-plan": 15.242021,
+            "layered": 0.464981,
+            "tiles": 21.322413
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 24
+          },
+          "rgba_sha256": "1fcbedd1eea7dbd35c5cee424bcc55e6921cc098747b125613cfd0e27969d235",
+          "depth_sha256": "e239ac5683d7148d57555dada9048a12349187f628444afff785c4867278538a"
+        },
+        {
+          "index": 9,
+          "milliseconds": {
+            "layered": 0.486603,
+            "tiles": 21.779832,
+            "tiles-plan": 14.87135
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 24
+          },
+          "rgba_sha256": "57d87bbc007b965f0a2fc54d0e916f9c542c722322d360afa1a2f782aed19923",
+          "depth_sha256": "5c0b9f061a01ec15bb3f6bc5c9eba05d6ae1ff927b275b914edd5bfd58317670"
+        },
+        {
+          "index": 10,
+          "milliseconds": {
+            "tiles": 21.599254,
+            "tiles-plan": 14.899902,
+            "layered": 0.406394
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 24
+          },
+          "rgba_sha256": "08f88787b9a9550532e7ff48b1f8beef3c480e92db5e89ddd82f50257debbd83",
+          "depth_sha256": "37b78ce47ee62ea443c717d809d7af46bf80debea4a49578674a7f1feb301cf0"
+        },
+        {
+          "index": 11,
+          "milliseconds": {
+            "tiles-plan": 15.016296,
+            "layered": 0.392834,
+            "tiles": 21.716858
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 24
+          },
+          "rgba_sha256": "d8460da9cad0885214eb1932fd43ee1101770c93b7bd8704a8765ad0ba96c2e9",
+          "depth_sha256": "d313fb5477aa5caf742a8425067bf75e0d47214118175d66acceebe6c001c87c"
+        },
+        {
+          "index": 12,
+          "milliseconds": {
+            "layered": 0.448146,
+            "tiles": 21.804349,
+            "tiles-plan": 15.673362
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 24
+          },
+          "rgba_sha256": "c2eaa5936b12dac40e02307e444fece8c0c62987413c1fe084370f6a84153595",
+          "depth_sha256": "4cb56792a3ffe17b909a2e3a924a2de3eb2e65fb0ccf3f5462382e299fc80ce2"
+        },
+        {
+          "index": 13,
+          "milliseconds": {
+            "tiles": 21.999889,
+            "tiles-plan": 16.023191,
+            "layered": 0.419193
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 24
+          },
+          "rgba_sha256": "ab0305b38943df49432d9c69ced5b6f810c9a3d538b7a262a3624b4c5a8ccd26",
+          "depth_sha256": "3d3d8b35f2967408d7f0df3ebe2927568c202d6cf2153c39605e5a1974c6f174"
+        },
+        {
+          "index": 14,
+          "milliseconds": {
+            "tiles-plan": 15.85431,
+            "layered": 0.490098,
+            "tiles": 20.705756
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 24
+          },
+          "rgba_sha256": "9f925b1528fccee6bc3fe1a1d7e8f5e5c863616c1f904e0e7cabd6f42cc4f718",
+          "depth_sha256": "4263ad4292039f3f53121ac9122a4b87f6d1bf64b2065fc9d406ff48c503f8c3"
+        },
+        {
+          "index": 15,
+          "milliseconds": {
+            "layered": 0.399163,
+            "tiles": 21.668186,
+            "tiles-plan": 14.889137
+          },
+          "counters": {
+            "route": "frame",
+            "rasterized_tiles": 0,
+            "reused_tiles": 36,
+            "particle_instances": 24
+          },
+          "rgba_sha256": "20a1b554dd2c169724d66d1594eb548ccec4a5e8f171c44eaffe6a55e3519cd6",
+          "depth_sha256": "fe7cbe0c453a5346be1a9e2349c04b12009499a5dfbdc880a4f05c3709c5228c"
+        }
+      ],
+      "median_ms": {
+        "layered": 0.442808,
+        "tiles": 21.668186,
+        "tiles-plan": 15.343221
+      }
+    }
+  },
+  "sources_sha256": {
+    "research/layered_frame.py": "fb5c7d2e4dc84a8f0868f80c8a95ecd41f064704bb480bf507700edb49a67fde",
+    "benchmarks/compare_layered_frames.py": "efaec33c5d695a36dc3130801580222d27adec96d8ea130e06d99a4f52903346",
+    "graphics/preparation_cache.py": "00c2dc8eeb44a5736d376c3cc76938a3455edf955ff389933e3290b14afdcf23",
+    "graphics/rasterizer.py": "1c3d0a830aae940b64ce9bd828bcfbcce60a2493afb88149810b9c18e3c9b8b6",
+    "graphics/tile_backend.py": "90d26c28e26390d00cc6da3c0fba21e8166360dd75259985e03f302f2091188e",
+    "graphics/surface_plan.py": "dfd510d3111624fdf51cb6dc3eaa0ed4ee3247c847f642f533ce55d7bb726e2b",
+    "graphics/geometry.py": "37e3ea005ed9aa70a8424b5703030b92a94158f5162612fe0ec47542461bd9ce",
+    "graphics/deferred_visibility.py": "97e9f40705930d76b5e9aaf1b0972115afc0356bd9c87bb861d44c5a6868ce7c",
+    "graphics/framebuffer.py": "bfd41229fe6ffc40aaf675d9686217b30612358bc09a75bd020f1e278b112acf",
+    "graphics/batch_shader.py": "fc5e0b9ec89e053562520507c215733fcaaae887567540ddf1c3a27a4c132988"
+  }
+}

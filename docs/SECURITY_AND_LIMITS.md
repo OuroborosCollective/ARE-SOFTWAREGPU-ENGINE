@@ -53,15 +53,26 @@ with TemporaryDirectory() as private_directory:
     path = str(Path(private_directory) / "ipc.sock")
     service = AndroidIPCServer(socket_path=path, abstract_name=None)
     service.start()
-    if not service.ready.wait(3):
-        raise RuntimeError(service.startup_error or "UDS_LISTENER_NOT_READY")
     try:
+        if not service.startup_finished.wait(3):
+            raise TimeoutError("UDS listener startup did not complete")
+        if not service.ready.is_set():
+            raise RuntimeError(service.startup_error, service.startup_operation, service.startup_errno)
         # Run the actual owner-UID client while this block remains active.
         ...
     finally:
         service.stop()
         service.join(timeout=3)
 ```
+
+A completed startup signals success or failure. The original error code remains
+available alongside the failing operation and any kernel errno. A stopped
+listener clears readiness. From a checkout, `python -m tools.uds_render_probe`
+starts the service, renders a triangle from a separate client and verifies
+the entire returned BMP, the private endpoint mode and cleanup. The probe
+exits unsuccessfully when the host refuses the listener. Set
+`ARE_REQUIRE_UNIX_LISTENER=1` to require listener integration during unittest
+discovery. The Linux CPU jobs use this setting, including the monitored child.
 
 Migration: legacy callers that relied on `/tmp/software_gpu.sock` or an
 implicitly enabled `software_gpu` abstract socket must provision an explicit
