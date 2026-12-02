@@ -19,6 +19,7 @@ from software_gpu.graphics.postprocess import (
     GamingPostProcessing
 )
 from software_gpu.mobile.android_server import AndroidIPCServer
+from software_gpu.tests.unix_listener import require_listener
 from software_gpu.mobile.opengles import OpenGLES3, EGLContext
 from software_gpu.network.protocol import pack_message, unpack_header, MsgType, HEADER_SIZE
 
@@ -80,7 +81,7 @@ class TestGamingAndMobile(unittest.TestCase):
         glow_val = int(hdr_fb.color_buffer[32, 33, 0])
         self.assertGreater(glow_val, 10, "Bloom glow must bleed onto neighboring pixels")
 
-    @unittest.skipUnless(os.name == "posix" and hasattr(socket, "AF_UNIX"),
+    @unittest.skipUnless(os.name == "posix" and hasattr(socket, "SO_PEERCRED") and hasattr(socket, "AF_UNIX"),
                          "Linux/Android POSIX Unix-domain-socket test; unsupported on Windows")
     def test_android_unix_domain_socket_ipc(self):
         """Test Android UDS / LocalSocket IPC server and client communication."""
@@ -88,6 +89,7 @@ class TestGamingAndMobile(unittest.TestCase):
         import tempfile
         from pathlib import Path
 
+        require_listener(self)
         # Real AF_UNIX communication through a 0700 owner directory.
         # No old /tmp shared socket or unauthenticated abstract fallback.
         with tempfile.TemporaryDirectory() as directory:
@@ -95,7 +97,8 @@ class TestGamingAndMobile(unittest.TestCase):
             server = AndroidIPCServer(socket_path=sock_path, abstract_name=None)
             try:
                 server.start()
-                self.assertTrue(server.ready.wait(2), server.startup_error)
+                self.assertTrue(server.startup_finished.wait(3))
+                self.assertTrue(server.ready.is_set(), (server.startup_error, server.startup_operation, server.startup_errno))
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
                     client.settimeout(2)
                     client.connect(sock_path)

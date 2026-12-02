@@ -41,6 +41,13 @@ class TestCoverageGate(unittest.TestCase):
             proc.returncode, 0,
             "coverage gate failed:\n" + proc.stdout[-4000:] + "\n" + proc.stderr[-1000:])
 
+        # A zero exit from a skipped launcher cannot stand in for a monitored
+        # suite. Surface its measured totals in both local and hosted logs.
+        receipts = [line for line in proc.stdout.splitlines() if line.startswith("COVERAGE_GATE_OK ")]
+        self.assertEqual(len(receipts), 1, "expected one measured coverage result")
+        self.assertRegex(receipts[0], r"^COVERAGE_GATE_OK overall=\d+\.\d% floors=[1-9]\d* tests=[1-9]\d*$")
+        print(receipts[0])
+
     def test_coverage_gate_detects_missing_coverage(self):
         # Negative control: floor evaluation must report violations, without
         # re-running the whole suite (pure function on synthetic data).

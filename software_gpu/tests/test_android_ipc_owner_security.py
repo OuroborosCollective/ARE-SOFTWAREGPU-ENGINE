@@ -1,4 +1,5 @@
 """Real AF_UNIX security regressions for #235, independent of the Android device gate."""
+import errno
 import os
 import socket
 import subprocess
@@ -13,19 +14,16 @@ from pathlib import Path
 from software_gpu.mobile.android_server import AndroidIPCServer
 from software_gpu.network.protocol import HEADER_SIZE, MsgType, pack_message, unpack_header
 from software_gpu.network.security import SecurityLimits
+from software_gpu.tests.unix_listener import allocation_error, require_listener
 
 
 @unittest.skipUnless(os.name == "posix" and hasattr(socket, "SO_PEERCRED"),
                      "Linux peer credentials required; Android device proof is separate")
 class AndroidOwnerBoundIpcTest(unittest.TestCase):
     def _wait_ready(self, server):
-        for _ in range(100):
-            if server.startup_error is not None:
-                self.fail("IPC startup rejected: " + str(server.startup_error))
-            if server.ready.is_set():
-                return
-            time.sleep(0.01)
-        self.fail("IPC listener did not become ready")
+        self.assertTrue(server.startup_finished.wait(3), "IPC startup did not complete")
+        self.assertTrue(server.ready.is_set(),
+                        (server.startup_error, server.startup_operation, server.startup_errno))
 
     def _request(self, path):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
@@ -48,6 +46,7 @@ class AndroidOwnerBoundIpcTest(unittest.TestCase):
             return kind, bytes(payload)
 
     def test_same_uid_secure_socket_and_clean_shutdown(self):
+        require_listener(self)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "ipc.sock"
             server = AndroidIPCServer(socket_path=str(path), abstract_name=None)
@@ -65,6 +64,7 @@ class AndroidOwnerBoundIpcTest(unittest.TestCase):
             self.assertFalse(path.exists())
 
     def test_real_concurrent_client_quota_and_recovery(self):
+        require_listener(self)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "ipc.sock"
             server = AndroidIPCServer(socket_path=str(path))
@@ -164,6 +164,80 @@ class AndroidOwnerBoundIpcTest(unittest.TestCase):
                 self.assertFalse(any(worker.is_alive() for _, _, worker in clients))
                 self.assertEqual(client_errors, [])
             self.assertFalse(path.exists())
+
+    def test_startup_matches_kernel_and_releases_path_for_next_instance(self):
+        # The independent probe never calls the server. An application error
+        # on a host that can open a socket must still fail this regression.
+        refused = allocation_error()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "restart.sock"
+            for _ in range(2):
+                server = AndroidIPCServer(socket_path=str(path))
+                server.start()
+                try:
+                    self.assertTrue(server.startup_finished.wait(3))
+                    if refused is None:
+                        self.assertTrue(server.ready.is_set(), server.startup_error)
+                        self.assertIsNone(server.startup_errno)
+                        kind, payload = self._request(path)
+                        self.assertEqual(kind, MsgType.JSON_RESPONSE)
+                        self.assertIn(b'"id": 17', payload)
+                    else:
+                        self.assertEqual((server.startup_error, server.startup_operation, server.startup_errno),
+                                         ("UDS_BIND_FAILED", "socket", refused))
+                        self.assertFalse(server.ready.is_set())
+                        self.assertFalse(os.path.lexists(path))
+                finally:
+                    server.stop()
+                    server.join(timeout=3)
+                self.assertFalse(server.is_alive())
+                self.assertFalse(server.ready.is_set())
+                self.assertFalse(os.path.lexists(path))
+
+    def test_busy_abstract_address_reports_bind_errno(self):
+        require_listener(self)
+        with tempfile.TemporaryDirectory() as directory:
+            name = "are-busy-" + Path(directory).name
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as owner:
+                owner.bind("\0" + name)
+                server = AndroidIPCServer(abstract_name=name)
+                server.start()
+                try:
+                    self.assertTrue(server.startup_finished.wait(3))
+                    self.assertFalse(server.ready.is_set())
+                    self.assertEqual((server.startup_error, server.startup_operation, server.startup_errno),
+                                     ("UDS_BIND_FAILED", "bind", errno.EADDRINUSE))
+                finally:
+                    server.stop()
+                    server.join(timeout=3)
+
+    def test_startup_reports_missing_parent_without_classifying_it_as_host_denial(self):
+        with tempfile.TemporaryDirectory() as directory:
+            server = AndroidIPCServer(socket_path=str(Path(directory) / "missing" / "ipc.sock"))
+            server.start()
+            try:
+                self.assertTrue(server.startup_finished.wait(3))
+                self.assertFalse(server.ready.is_set())
+                self.assertEqual((server.startup_error, server.startup_operation, server.startup_errno),
+                                 ("UDS_BIND_FAILED", "validate", errno.ENOENT))
+            finally:
+                server.stop()
+                server.join(timeout=3)
+
+    def test_stop_before_start_never_publishes_a_listener(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cancelled.sock"
+            server = AndroidIPCServer(socket_path=str(path))
+            server.stop()
+            server.start()
+            try:
+                self.assertTrue(server.startup_finished.wait(3))
+                self.assertEqual(server.startup_error, "UDS_START_CANCELLED")
+                self.assertFalse(server.ready.is_set())
+                self.assertFalse(os.path.lexists(path))
+            finally:
+                server.stop()
+                server.join(timeout=3)
 
     def test_world_writable_parent_fails_closed_without_removing_foreign_file(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -3,6 +3,7 @@
 Independent local export candidates are calibrated only when explicitly enabled
 by an existing ARE learning database. Rendering/depth are not modified.
 """
+from copy import copy
 import struct
 from typing import Tuple, Optional
 import numpy as np
@@ -17,6 +18,14 @@ class Framebuffer:
         self.color_buffer = np.zeros((height, width, 4), dtype=np.uint8)
         self.depth_buffer = np.full((height, width), 1.0, dtype=np.float32)
         self.last_export_learning_receipt = None
+
+    def copy(self):
+        """Own an exact independent RGBA8 and Float32 snapshot without clearing."""
+        result = copy(self)
+        result.color_buffer = self.color_buffer.copy()
+        result.depth_buffer = self.depth_buffer.copy()
+        result.last_export_learning_receipt = None
+        return result
 
     def clear(self, r: int = 20, g: int = 25, b: int = 35, a: int = 255,
               depth: float = 1.0) -> None:

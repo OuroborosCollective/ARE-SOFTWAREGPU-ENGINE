@@ -43,15 +43,20 @@ class AndroidIPCServer(threading.Thread):
         super().__init__(daemon=True, name="Android_SoftGPU_IPC")
         self.socket_path = socket_path
         self.abstract_name = abstract_name
-        self.owner_uid = os.geteuid() if owner_uid is None else owner_uid
+        self.owner_uid = os.geteuid() if owner_uid is None and hasattr(os, "geteuid") else owner_uid
         self.dispatcher = dispatcher or GPUCommandDispatcher()
         self._running = False
         self._sockets = []
         self._active_clients = threading.BoundedSemaphore(SecurityLimits().max_clients)
         self._active_jobs = threading.BoundedSemaphore(SecurityLimits().max_jobs)
         self._owned_fs_socket = None
+        self._lifecycle = threading.Lock()
+        self._stop_requested = False
         self.ready = threading.Event()
+        self.startup_finished = threading.Event()
         self.startup_error = None
+        self.startup_operation = None
+        self.startup_errno = None
 
     def _private_socket_path(self):
         """Reject shared/symlinked paths before bind; never unlink a preexisting object."""
@@ -105,9 +110,19 @@ class AndroidIPCServer(threading.Thread):
             raise ValueError("UDS_PEER_UID_DENIED")
 
     def run(self):
-        self.startup_error = None
-        self.ready.clear()
+        # Serialize publication with stop(), including a stop requested while
+        # the new thread is still waiting to run.
+        with self._lifecycle:
+            try:
+                self._start_listeners()
+            finally:
+                self.startup_finished.set()
+
+    def _start_listeners(self):
+        operation = "validate"
         try:
+            if self._stop_requested:
+                raise ValueError("UDS_START_CANCELLED")
             if os.name != "posix" or not hasattr(socket, "SO_PEERCRED"):
                 raise ValueError("UDS_PEERCRED_UNSUPPORTED")
             if type(self.owner_uid) is not int or self.owner_uid != os.geteuid():
@@ -121,47 +136,53 @@ class AndroidIPCServer(threading.Thread):
                                    for c in name)):
                     raise ValueError("UDS_ABSTRACT_NAME_INVALID")
             path = self._private_socket_path() if self.socket_path is not None else None
-            # The kernel peer check applies to abstract and filesystem sockets.
+            addresses = []
             if self.abstract_name is not None:
-                sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                try:
-                    sock.bind("\0" + self.abstract_name)
-                    sock.listen(SecurityLimits().max_clients)
-                    sock.settimeout(0.2)
-                    self._sockets.append(sock)
-                except Exception:
-                    sock.close()
-                    raise
+                addresses.append(("\0" + self.abstract_name, False))
             if path is not None:
+                addresses.append((path, True))
+            for address, filesystem in addresses:
+                operation = "socket"
                 sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 try:
-                    sock.bind(path)
-                    # Record the kernel socket identity immediately after bind:
-                    # even chmod/listen failure must clean only our own socket.
-                    info = os.lstat(path)
-                    self._owned_fs_socket = (info.st_dev, info.st_ino)
-                    os.chmod(path, 0o600)
-                    info = os.lstat(path)
-                    if (not stat.S_ISSOCK(info.st_mode)
-                            or info.st_uid != self.owner_uid
-                            or stat.S_IMODE(info.st_mode) != 0o600):
-                        raise ValueError("UDS_SOCKET_OWNERSHIP_INVALID")
-                    self._owned_fs_socket = (info.st_dev, info.st_ino)
+                    operation = "bind"
+                    sock.bind(address)
+                    if filesystem:
+                        # Record the bound inode before chmod/listen. Cleanup
+                        # only removes this socket, also on partial startup.
+                        operation = "lstat"
+                        info = os.lstat(path)
+                        self._owned_fs_socket = (info.st_dev, info.st_ino)
+                        operation = "chmod"
+                        os.chmod(path, 0o600)
+                        operation = "lstat"
+                        info = os.lstat(path)
+                        if ((info.st_dev, info.st_ino) != self._owned_fs_socket
+                                or not stat.S_ISSOCK(info.st_mode)
+                                or info.st_uid != self.owner_uid
+                                or stat.S_IMODE(info.st_mode) != 0o600):
+                            raise ValueError("UDS_SOCKET_OWNERSHIP_INVALID")
+                    operation = "listen"
                     sock.listen(SecurityLimits().max_clients)
+                    operation = "settimeout"
                     sock.settimeout(0.2)
                     self._sockets.append(sock)
                 except Exception:
                     sock.close()
-                    self._remove_owned_socket()
                     raise
+            operation = "start_listener"
             self._running = True
             for sock in self._sockets:
                 threading.Thread(target=self._listen_loop, args=(sock,),
                                  daemon=True).start()
             self.ready.set()
         except Exception as exc:
+            # Keep the existing public error code, and expose the failing
+            # operation and kernel errno without paths or exception text.
             self.startup_error = str(exc) if isinstance(exc, ValueError) else "UDS_BIND_FAILED"
-            self.stop()
+            self.startup_operation = operation
+            self.startup_errno = exc.errno if isinstance(exc, OSError) else None
+            self._close_listeners()
 
     def _remove_owned_socket(self):
         if self.socket_path is None or self._owned_fs_socket is None:
@@ -280,6 +301,12 @@ class AndroidIPCServer(threading.Thread):
         return bytes(data)
 
     def stop(self):
+        with self._lifecycle:
+            self._stop_requested = True
+            self._close_listeners()
+
+    def _close_listeners(self):
+        self.ready.clear()
         self._running = False
         for sock in self._sockets:
             try:
