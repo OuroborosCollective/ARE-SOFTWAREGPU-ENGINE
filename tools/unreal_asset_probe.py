@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -73,12 +74,20 @@ def _safe_relative(path: Path, root: Path) -> str:
 def _iter_files(root: Path) -> Iterable[tuple[str, Path]]:
     _need(root.exists() and root.is_dir() and not root.is_symlink(), "UNREAL_ROOT_INVALID")
     files = []
-    for path in root.rglob("*"):
-        if path.is_symlink():
+    def scan_error(_error: OSError) -> None:
+        raise UnrealPreflightError("UNREAL_SCAN_FAILED") from None
+
+    for current, directories, filenames in os.walk(root, onerror=scan_error, followlinks=False):
+        parent = Path(current)
+        if any((parent / name).is_symlink() for name in directories):
             raise UnrealPreflightError("UNREAL_SYMLINK_UNSUPPORTED")
-        if path.is_file():
-            _need(len(files) < MAX_FILES, "UNREAL_FILE_COUNT_LIMIT")
-            files.append((_safe_relative(path, root), path))
+        for name in filenames:
+            path = parent / name
+            if path.is_symlink():
+                raise UnrealPreflightError("UNREAL_SYMLINK_UNSUPPORTED")
+            if path.is_file():
+                _need(len(files) < MAX_FILES, "UNREAL_FILE_COUNT_LIMIT")
+                files.append((_safe_relative(path, root), path))
     return sorted(files, key=lambda item: item[0])
 
 
@@ -97,7 +106,8 @@ def _shader_source_metadata(raw: bytes) -> dict:
     includes = sum(1 for line in lines if line.lstrip().startswith("#include"))
     markers = {
         "ue_shader_include": "/Engine/" in text or "/Material/" in text,
-        "hlsl_entrypoint": bool(re.search(r"\b(float|half|void)\s+[A-Za-z_]\w*\s*\(", text)),
+        "hlsl_entrypoint": bool(re.search(
+            r"\b(?:(?:float|half|double|int|uint|bool)(?:[1-4](?:x[1-4])?)?|void)\s+[A-Za-z_]\w*\s*\(", text)),
         "preprocessor": any(line.lstrip().startswith("#") for line in lines),
     }
     _need(markers["preprocessor"] or markers["ue_shader_include"], "UNREAL_SHADER_SOURCE_MARKERS")
@@ -194,6 +204,25 @@ def inspect_directory(root_dir: str | Path) -> dict:
     }
 
 
+def _validate_output(output: Path, root_dir: str | Path) -> None:
+    _need(not output.is_symlink(), "UNREAL_OUTPUT_INVALID")
+    root = Path(root_dir).resolve(strict=True)
+    destination = output.resolve(strict=False)
+    try:
+        destination.relative_to(root)
+    except ValueError:
+        pass
+    else:
+        raise UnrealPreflightError("UNREAL_OUTPUT_INVALID")
+    if not output.exists():
+        return
+    target = output.stat()
+    target_identity = target.st_dev, target.st_ino
+    for _relative, source in _iter_files(root):
+        info = source.stat()
+        _need((info.st_dev, info.st_ino) != target_identity, "UNREAL_OUTPUT_INVALID")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Read-only Unreal Engine asset/shader recognizer")
     parser.add_argument("root", type=Path, help="directory containing Unreal files")
@@ -204,7 +233,7 @@ def main(argv: list[str] | None = None) -> int:
         encoded = json.dumps(receipt, indent=2, sort_keys=True) + "\n"
         if args.output:
             output = args.output
-            _need(not output.is_symlink(), "UNREAL_OUTPUT_INVALID")
+            _validate_output(output, args.root)
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_text(encoded, encoding="utf-8")
         else:

@@ -9,6 +9,8 @@ python -m tools.unreal_asset_probe /path/to/unreal-export \
   --output /tmp/unreal-preflight.json
 ```
 
+The receipt destination must resolve outside the scanned input tree and must not be a hardlink alias of any input file; the CLI rejects unsafe destinations.
+
 The probe recognizes these artifact classes by extension:
 
 - `.uasset`: Unreal package; the known Unreal package magic is required.

@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -50,6 +51,7 @@ class UnrealAssetProbeTest(unittest.TestCase):
         self.assertEqual(package_record["signature"], "uasset-package-magic")
         self.assertEqual(package_record["sha256"], hashlib.sha256(package.read_bytes()).hexdigest())
         self.assertEqual(receipt["shaders"][1]["source"]["include_count"], 1)
+        self.assertTrue(receipt["shaders"][1]["source"]["markers"]["hlsl_entrypoint"])
         self.assertEqual(receipt, json.loads(json.dumps(receipt, sort_keys=True)))
         self.assertEqual(receipt, inspect_directory(self.root))
         self.assertEqual(shader.read_bytes()[:8], b'#include')
@@ -84,6 +86,15 @@ class UnrealAssetProbeTest(unittest.TestCase):
         with self.assertRaisesRegex(UnrealPreflightError, "UNREAL_SYMLINK_UNSUPPORTED"):
             inspect_directory(self.root)
 
+    def test_scan_permission_error_fails_closed(self):
+        def inaccessible(_root, *, onerror, followlinks):
+            onerror(PermissionError("inaccessible subtree"))
+            return iter(())
+
+        with patch("tools.unreal_asset_probe.os.walk", side_effect=inaccessible):
+            with self.assertRaisesRegex(UnrealPreflightError, "UNREAL_SCAN_FAILED"):
+                inspect_directory(self.root)
+
     def test_file_count_limit_is_enforced(self):
         self.write("one.txt", b"ignored")
         self.write("two.txt", b"ignored")
@@ -99,10 +110,14 @@ class UnrealAssetProbeTest(unittest.TestCase):
                 inspect_directory(self.root)
 
     def test_cli_writes_receipt_without_rewriting_input(self):
-        source = self.write("Content/Hero.uasset", UASSET_MAGIC + b"package")
+        input_root = self.root / "input"
+        input_root.mkdir()
+        source = input_root / "Content" / "Hero.uasset"
+        source.parent.mkdir(parents=True)
+        source.write_bytes(UASSET_MAGIC + b"package")
         before = source.read_bytes()
         output = self.root / "receipt.json"
-        self.assertEqual(main([str(self.root), "--output", str(output)]), 0)
+        self.assertEqual(main([str(input_root), "--output", str(output)]), 0)
         self.assertEqual(source.read_bytes(), before)
         self.assertEqual(json.loads(output.read_text())["protocol"], "are.unreal-preflight.v1")
 
@@ -133,6 +148,24 @@ class UnrealAssetProbeTest(unittest.TestCase):
                 self.assertEqual(main([str(input_root), "--output", str(output)]), 2)
             self.assertIn("UNREAL_PREFLIGHT_REJECTED:UNREAL_OUTPUT_INVALID", error.getvalue())
         self.assertEqual(target.read_text(encoding="utf-8"), "keep")
+
+    def test_cli_never_overwrites_input_file_or_hardlink_alias(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+
+        input_root = self.root / "input"
+        input_root.mkdir()
+        source = input_root / "Hero.uasset"
+        original = UASSET_MAGIC + b"package"
+        source.write_bytes(original)
+        hardlink = self.root / "receipt-link.json"
+        os.link(source, hardlink)
+        for output in (source, hardlink):
+            error = StringIO()
+            with redirect_stderr(error):
+                self.assertEqual(main([str(input_root), "--output", str(output)]), 2)
+            self.assertIn("UNREAL_OUTPUT_INVALID", error.getvalue())
+            self.assertEqual(source.read_bytes(), original)
 
 
 if __name__ == "__main__":
