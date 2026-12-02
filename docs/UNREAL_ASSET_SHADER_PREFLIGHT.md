@@ -22,7 +22,7 @@ The probe recognizes these artifact classes by extension:
 - `.ushaderbytecode` / `.shaderbytecode`: opaque compiled shader bytecode.
 - `.ushaderprecache`: opaque shader precaching data.
 
-All recognized files are recorded with relative path, byte size and SHA-256. Shader source is checked for strict UTF-8 and minimal Unreal/HLSL preprocessor markers. Filename-based logical asset hints such as `SkeletalMesh`, `MaterialInstance`, `Texture2D` and `AnimSequence` are explicitly hints, not parsed package truth.
+All recognized files are recorded with relative path, byte size and SHA-256. The walk rejects more than 10,000 files, recognized files over 2 GiB, or more than 8 GiB total; hashes are streamed, and shader-source contents are retained only up to the separate 16 MiB source limit. Shader source is checked for strict UTF-8 and minimal Unreal/HLSL preprocessor markers. Filename-based logical asset hints such as `SkeletalMesh`, `MaterialInstance`, `Texture2D` and `AnimSequence` are explicitly hints, not parsed package truth.
 
 ## Contract boundary
 

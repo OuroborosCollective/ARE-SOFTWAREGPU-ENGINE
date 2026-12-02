@@ -77,8 +77,8 @@ def _iter_files(root: Path) -> Iterable[tuple[str, Path]]:
         if path.is_symlink():
             raise UnrealPreflightError("UNREAL_SYMLINK_UNSUPPORTED")
         if path.is_file():
+            _need(len(files) < MAX_FILES, "UNREAL_FILE_COUNT_LIMIT")
             files.append((_safe_relative(path, root), path))
-    _need(len(files) <= MAX_FILES, "UNREAL_FILE_COUNT_LIMIT")
     return sorted(files, key=lambda item: item[0])
 
 
@@ -104,28 +104,50 @@ def _shader_source_metadata(raw: bytes) -> dict:
     return {"encoding": "utf-8", "lines": len(lines), "include_count": includes, "markers": markers}
 
 
-def _record(relative: str, path: Path) -> dict:
+def _hash_file(path: Path, size: int, remaining_bytes: int, *, retain: bool) -> tuple[str, bytes, bytes]:
+    _need(0 <= size <= MAX_FILE_BYTES, "UNREAL_FILE_SIZE_LIMIT")
+    _need(size <= remaining_bytes, "UNREAL_TOTAL_SIZE_LIMIT")
+    digest = hashlib.sha256()
+    prefix = bytearray()
+    chunks = []
+    actual_size = 0
+    with path.open("rb") as source:
+        while chunk := source.read(1024 * 1024):
+            actual_size += len(chunk)
+            _need(actual_size <= size, "UNREAL_FILE_CHANGED")
+            _need(actual_size <= remaining_bytes, "UNREAL_TOTAL_SIZE_LIMIT")
+            if len(prefix) < 4:
+                prefix.extend(chunk[:4 - len(prefix)])
+            if retain:
+                chunks.append(chunk)
+            digest.update(chunk)
+    _need(actual_size == size, "UNREAL_FILE_CHANGED")
+    return digest.hexdigest(), bytes(prefix), b"".join(chunks)
+
+
+def _record(relative: str, path: Path, remaining_bytes: int) -> dict:
     extension = path.suffix.lower()
     kind = ASSET_EXTENSIONS.get(extension) or SHADER_EXTENSIONS.get(extension)
     if kind is None:
         return {"path": relative, "recognized": False, "reason": "extension-not-supported"}
     size = path.stat().st_size
-    _need(0 <= size <= MAX_FILE_BYTES, "UNREAL_FILE_SIZE_LIMIT")
-    raw = path.read_bytes()
-    _need(len(raw) == size, "UNREAL_FILE_CHANGED")
+    is_source = kind in ("shader-source", "shader-include")
+    if is_source:
+        _need(size <= MAX_SHADER_SOURCE_BYTES, "UNREAL_SHADER_SOURCE_LIMIT")
+    digest, prefix, raw = _hash_file(path, size, remaining_bytes, retain=is_source)
     result = {
         "path": relative,
         "bytes": size,
-        "sha256": hashlib.sha256(raw).hexdigest(),
+        "sha256": digest,
         "recognized": True,
         "kind": kind,
     }
     if extension == ".uasset":
-        result["signature"] = "uasset-package-magic" if raw[:4] == UASSET_MAGIC else "magic-mismatch"
+        result["signature"] = "uasset-package-magic" if prefix == UASSET_MAGIC else "magic-mismatch"
         _need(result["signature"] == "uasset-package-magic", "UNREAL_UASSET_MAGIC")
         result["logical_type_hints"] = _logical_hints(relative)
     elif extension in SHADER_EXTENSIONS:
-        if kind in ("shader-source", "shader-include"):
+        if is_source:
             result["source"] = _shader_source_metadata(raw)
         else:
             result["shader_bytecode"] = "opaque-unparsed"
@@ -150,10 +172,9 @@ def inspect_directory(root_dir: str | Path) -> dict:
         if extension not in ASSET_EXTENSIONS and extension not in SHADER_EXTENSIONS:
             ignored.append(relative)
             continue
-        record = _record(relative, path)
+        record = _record(relative, path, MAX_TOTAL_BYTES - total_bytes)
         records.append(record)
         total_bytes += record["bytes"]
-        _need(total_bytes <= MAX_TOTAL_BYTES, "UNREAL_TOTAL_SIZE_LIMIT")
     assets = [item for item in records if item["kind"] in ASSET_EXTENSIONS.values()]
     shaders = [item for item in records if item["kind"] in SHADER_EXTENSIONS.values()]
     return {
@@ -180,17 +201,17 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         receipt = inspect_directory(args.root)
+        encoded = json.dumps(receipt, indent=2, sort_keys=True) + "\n"
+        if args.output:
+            output = args.output
+            _need(not output.is_symlink(), "UNREAL_OUTPUT_INVALID")
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(encoded, encoding="utf-8")
+        else:
+            print(encoded, end="")
     except (OSError, UnrealPreflightError) as exc:
         print(f"UNREAL_PREFLIGHT_REJECTED:{exc}", file=sys.stderr)
         return 2
-    encoded = json.dumps(receipt, indent=2, sort_keys=True) + "\n"
-    if args.output:
-        output = args.output
-        _need(not output.exists() or not output.is_symlink(), "UNREAL_OUTPUT_INVALID")
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(encoded, encoding="utf-8")
-    else:
-        print(encoded, end="")
     return 0
 
 

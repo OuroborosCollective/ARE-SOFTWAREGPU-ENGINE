@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from tools.unreal_asset_probe import (
     UASSET_MAGIC,
@@ -83,6 +84,20 @@ class UnrealAssetProbeTest(unittest.TestCase):
         with self.assertRaisesRegex(UnrealPreflightError, "UNREAL_SYMLINK_UNSUPPORTED"):
             inspect_directory(self.root)
 
+    def test_file_count_limit_is_enforced(self):
+        self.write("one.txt", b"ignored")
+        self.write("two.txt", b"ignored")
+        with patch("tools.unreal_asset_probe.MAX_FILES", 1):
+            with self.assertRaisesRegex(UnrealPreflightError, "UNREAL_FILE_COUNT_LIMIT"):
+                inspect_directory(self.root)
+
+    def test_total_byte_budget_is_checked_before_opening_a_file(self):
+        self.write("Hero.uasset", UASSET_MAGIC + b"package")
+        with patch("tools.unreal_asset_probe.MAX_TOTAL_BYTES", 1), \
+                patch.object(Path, "open", side_effect=AssertionError("must reject before reading")):
+            with self.assertRaisesRegex(UnrealPreflightError, "UNREAL_TOTAL_SIZE_LIMIT"):
+                inspect_directory(self.root)
+
     def test_cli_writes_receipt_without_rewriting_input(self):
         source = self.write("Content/Hero.uasset", UASSET_MAGIC + b"package")
         before = source.read_bytes()
@@ -99,6 +114,25 @@ class UnrealAssetProbeTest(unittest.TestCase):
         with redirect_stderr(error):
             self.assertEqual(main([str(self.root / "missing")]), 2)
         self.assertIn("UNREAL_PREFLIGHT_REJECTED", error.getvalue())
+
+    def test_cli_rejects_existing_and_dangling_output_symlinks(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+
+        input_root = self.root / "input"
+        input_root.mkdir()
+        (input_root / "Hero.uasset").write_bytes(UASSET_MAGIC + b"package")
+        target = self.root / "kept.json"
+        target.write_text("keep", encoding="utf-8")
+        outputs = [self.root / "existing.json", self.root / "dangling.json"]
+        outputs[0].symlink_to(target)
+        outputs[1].symlink_to(self.root / "absent.json")
+        for output in outputs:
+            error = StringIO()
+            with redirect_stderr(error):
+                self.assertEqual(main([str(input_root), "--output", str(output)]), 2)
+            self.assertIn("UNREAL_PREFLIGHT_REJECTED:UNREAL_OUTPUT_INVALID", error.getvalue())
+        self.assertEqual(target.read_text(encoding="utf-8"), "keep")
 
 
 if __name__ == "__main__":
