@@ -254,6 +254,8 @@ int main(int argc, char** argv) {
     // A refused swapchain rolls its reservation back completely.
     CHECK(are_vk_device_core_live_objects(tiny) == 0);
     CHECK(are_vk_device_core_live_bytes(tiny) == 0);
+    // ...and was never live: the peak stays within the 128-byte budget.
+    CHECK(are_vk_device_core_peak_bytes(tiny) == 0);
     CHECK(are_vk_swapchain_create(987654321, 16, 16, &none) == ARE_VK_CORE_UNKNOWN_HANDLE);
     CHECK(are_vk_swapchain_create(tiny, 0, 16, &none) == ARE_VK_CORE_INVALID_ARGUMENT);
     CHECK(are_vk_swapchain_create(tiny, 4097, 16, &none) == ARE_VK_CORE_INVALID_ARGUMENT);

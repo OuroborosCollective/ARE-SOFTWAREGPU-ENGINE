@@ -143,15 +143,16 @@ extern "C" int are_vk_swapchain_create(std::uint64_t device_core,
     if (g_next_swap == 0) return ARE_VK_CORE_OUT_OF_BUDGET;
     const std::uint64_t bytes =
         std::uint64_t(width) * height * (4 + sizeof(float)) * kImages;
-    // Reserve the device accounting FIRST: it proves the device exists and
-    // pins it (a device with live objects cannot be destroyed) for the rest
-    // of this call. Every later failure rolls the reservation back.
-    if (are_vk_device_core_account(device_core, std::int64_t(bytes),
-                                   std::int64_t(kImages)) != 0)
+    // Register the images as device children FIRST: it proves the device exists
+    // and pins it (a device with live objects cannot be destroyed) for the rest
+    // of this call. Bytes are accounted only once the images really exist in
+    // the arena, so a rejected request never shows up in live or peak bytes.
+    if (are_vk_device_core_account(device_core, 0, std::int64_t(kImages)) != 0)
         return ARE_VK_CORE_UNKNOWN_HANDLE;
     ImagesRequest request{width, height, {}};
     int status = in_arena(device_core, &create_images_in_arena, &request);
     if (status == ARE_VK_CORE_OK) {
+        are_vk_device_core_account(device_core, std::int64_t(bytes), 0);
         try {
             auto core = std::make_unique<SwapchainCore>();
             core->device = device_core;
@@ -167,11 +168,11 @@ extern "C" int are_vk_swapchain_create(std::uint64_t device_core,
         } catch (...) {
             // Registration failed after the images exist: release them again.
             in_arena(device_core, &destroy_images_in_arena, &request);
+            are_vk_device_core_account(device_core, -std::int64_t(bytes), 0);
             status = ARE_VK_CORE_OUT_OF_BUDGET;
         }
     }
-    are_vk_device_core_account(device_core, -std::int64_t(bytes),
-                               -std::int64_t(kImages));
+    are_vk_device_core_account(device_core, 0, -std::int64_t(kImages));
     return status;
 }
 
