@@ -27,11 +27,11 @@ INFO:              Found manifest file /usr/share/vulkan/explicit_layer.d/VkLaye
 INFO:              Found manifest file /usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json (file version 1.2.0)
 DRIVER:            Searching for driver manifest files
 DRIVER:               In following locations:
-DRIVER:                  /tmp/are-issue323-final2/loader-32x24/icd/are.json
+DRIVER:                  /tmp/are-final3/loader-32x24/icd/are.json
 DRIVER:               Found the following files:
-DRIVER:                  /tmp/are-issue323-final2/loader-32x24/icd/are.json
-DRIVER:            Found ICD manifest file /tmp/are-issue323-final2/loader-32x24/icd/are.json, version 1.0.0
-DEBUG | DRIVER:    Searching for ICD drivers named /tmp/are-issue323-final2/loader-32x24/icd/libare_weighted.so
+DRIVER:                  /tmp/are-final3/loader-32x24/icd/are.json
+DRIVER:            Found ICD manifest file /tmp/are-final3/loader-32x24/icd/are.json, version 1.0.0
+DEBUG | DRIVER:    Searching for ICD drivers named /tmp/are-final3/loader-32x24/icd/libare_weighted.so
 DEBUG | LAYER:     Loading layer library libVkLayer_MESA_device_select.so
 INFO | LAYER:      Insert instance layer "VK_LAYER_MESA_device_select" (libVkLayer_MESA_device_select.so)
 LAYER:             vkCreateInstance layer callstack setup to:
@@ -53,5 +53,5 @@ DRIVER | LAYER:         ||
 DRIVER | LAYER:       <Loader>
 DRIVER | LAYER:         ||
 DRIVER | LAYER:       <Device>
-DRIVER | LAYER:           Using "ARE SoftwareGPU (experimental headless CPU)" with driver: "/tmp/are-issue323-final2/loader-32x24/icd/libare_weighted.so"
+DRIVER | LAYER:           Using "ARE SoftwareGPU (experimental headless CPU)" with driver: "/tmp/are-final3/loader-32x24/icd/libare_weighted.so"
 DEBUG | LAYER:     Unloading layer library libVkLayer_MESA_device_select.so

@@ -1,10 +1,10 @@
 # Issue 323 evidence: real ARE XCB surface, swapchain and presentation
 
-Commit under test: `aad6c2190987bfea4074e76a25415efde2e65a0e`
+Commit under test: `061b9be2be6f4eab24ceb738e9f6f6c4917358e9`
 (`feat/issue323-vulkan-wsi-xcb`, based on `84b26df695f935b3798d354f0d885b722cbf7ced`).
 
 Protocol: `are.vulkan.issue323-wsi.v1`. The receipt SHA-256 is
-`07a7987de369549a1edc40eb1989d9f0c7bab9ca7a0c54125aabdf05b4b9080c`.
+`d03ce072b142a760950171e25bd039f51a217c8ad076256f894e92673a209629`.
 
 ## Reproduced green
 
@@ -13,7 +13,7 @@ Command:
 ```sh
 xvfb-run -a -s '-screen 0 1280x1024x24' \
   python3 -m software_gpu.drivers.verify_vulkan_wsi \
-  /tmp/are-issue323-final --expected-revision aad6c2190987bfea4074e76a25415efde2e65a0e
+  /tmp/are-issue323-final --expected-revision 061b9be2be6f4eab24ceb738e9f6f6c4917358e9
 ```
 
 Observed results:

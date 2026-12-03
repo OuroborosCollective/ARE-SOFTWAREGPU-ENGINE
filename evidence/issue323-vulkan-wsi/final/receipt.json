@@ -22,9 +22,9 @@
   "independent_xcb_get_image_parity": true,
   "library_sha256": "0ed18808185dc324f1d4d9b5cf50d3e5e612166869e9991c80744dce370e0b0c",
   "limited_vulkan_1_0_profile": true,
-  "loader_32x24_receipt_sha256": "b471bf33a7df1780e227e2824aa205f0f8790bb94e8fed8a0d55d780f46e0c3f",
+  "loader_32x24_receipt_sha256": "bbc935af9db2410433a1b193f3f463ebfeb08f767c47c43fa5d1cdb56e2c4aae",
   "loader_debug_artifacts": true,
-  "manifest_sha256": "cb5a0bcaffff352a906193baaf18e27e9ff5eb39aeba166f0628d2b4f868c1ab",
+  "manifest_sha256": "9aa2b561a9886eba109aaeca06ba328e7e2d165108e63e5248959941cd96f777",
   "native_core_binary_sha256": "0c9f5fda493ab1c7fdc691e8c1f02d1f74512f62b98aa5e99d770f9495eb22ad",
   "native_core_frames": {
     "depth_sha256": "441eba936de32c5ed13b8dab0a6cd0043cec2b6ed525a1b987f79e74680215d0",
@@ -37,9 +37,9 @@
   "protocol": "are.vulkan.issue323-wsi.v1",
   "real_vulkan_device_queue_submit": true,
   "real_xcb_surface_swapchain_present": true,
-  "receipt_sha256": "07a7987de369549a1edc40eb1989d9f0c7bab9ca7a0c54125aabdf05b4b9080c",
+  "receipt_sha256": "d03ce072b142a760950171e25bd039f51a217c8ad076256f894e92673a209629",
   "resize_out_of_date_rejected": true,
-  "source_revision": "aad6c2190987bfea4074e76a25415efde2e65a0e",
+  "source_revision": "061b9be2be6f4eab24ceb738e9f6f6c4917358e9",
   "source_sha256": {
     "native/vulkan/device.cpp": "3c2cff22e0003abf649b45aa0e811a4cf1016e143c1476761667da79d2d2f0cc",
     "native/vulkan/queue.cpp": "012d2c4cbd4ff4af33b240985820f69c862f7a0872e30cc137f48709a6f8976d",
@@ -50,7 +50,7 @@
     "native/vulkan/wsi_xcb.cpp": "ab0bc15f8f520050ee772d9b25f34a8dd5fba3d977b48f9401aaed13a321d1a5",
     "software_gpu/drivers/build_weighted_icd.py": "ffdef83a551a45ca651f1da038e7150cc7ea9d5669ae24692af2e2ea2e0853db",
     "software_gpu/drivers/verify_vulkan_wsi.py": "84e922a11c167c1941f00ebf1ebc586a53f3b2da1f846e405bdf1b3c170a1c49",
-    "software_gpu/drivers/weighted_icd.py": "046128a3dfc0402d82f842b19ecb03e0a513f0b2eb0abe6429feae9354649d50"
+    "software_gpu/drivers/weighted_icd.py": "3e10942f383c3b0e5ee55648f239e887001f3d31c98e7be66f79002d52ee64e4"
   },
   "unity_player_verified": false,
   "vulkan_cts_verified": false,
