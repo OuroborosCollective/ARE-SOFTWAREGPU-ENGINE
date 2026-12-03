@@ -1,4 +1,4 @@
-Issue 323 test summary, commit 1a467a9eafbfc6ee3aa8d43b5b1b309795ead201
+Issue 323 test summary, commit aad6c2190987bfea4074e76a25415efde2e65a0e
 
 1. Vulkan contract tests
 Command:
@@ -25,7 +25,7 @@ relevant contract evidence for this change.
 4. Issue 323 WSI verifier
 Command and results are in README.md and final/receipt.json.
 Exit: 0, receipt SHA-256
-9caf3288aa7cc15485354ceffb35987eb0c0b220601a463971da411d7323f918.
+07a7987de369549a1edc40eb1989d9f0c7bab9ca7a0c54125aabdf05b4b9080c.
 
 5. Khronos CTS
 Blocked before the first test; see cts-blocked.stdout and README.md.

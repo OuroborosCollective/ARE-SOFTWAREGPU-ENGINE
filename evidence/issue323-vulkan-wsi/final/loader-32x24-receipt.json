@@ -18,7 +18,7 @@
   "invalid_window_and_present_before_render_rejected": true,
   "library_sha256": "0ed18808185dc324f1d4d9b5cf50d3e5e612166869e9991c80744dce370e0b0c",
   "limited_vulkan_1_0_profile": true,
-  "manifest_sha256": "5fefc506acf374a98716c0a2c0341076673a2eb26dfb12db74eba8fb3b6372a7",
+  "manifest_sha256": "cb5a0bcaffff352a906193baaf18e27e9ff5eb39aeba166f0628d2b4f868c1ab",
   "no_display_rejected": true,
   "probe_sha256": {
     "wsi_draw_probe": "405f28492a69aa58beb2af5b17debdd76952986e697e351f928561b088083e95",
@@ -27,9 +27,9 @@
   "protocol": "are.vulkan.xcb-native-wsi.v1",
   "real_vulkan_device_queue_submit": true,
   "real_xcb_surface_and_swapchain": true,
-  "receipt_sha256": "f385063c69e8c0fe405f5cdfff7f98ec080e02a6282f832576ff57626d0c8cde",
+  "receipt_sha256": "b471bf33a7df1780e227e2824aa205f0f8790bb94e8fed8a0d55d780f46e0c3f",
   "resize_out_of_date_rejected": true,
-  "source_revision": "1a467a9eafbfc6ee3aa8d43b5b1b309795ead201",
+  "source_revision": "aad6c2190987bfea4074e76a25415efde2e65a0e",
   "source_sha256": {
     "native/raster/driver_adapter.cpp": "d2815adfe4ed6148bf704541b6180863b4259ad778be67baf9766a09d9197bd8",
     "native/vulkan/weighted/entry.cpp": "96d88d0ec79c9d11f7b1f1ce21fd16e14bb9d280c2e9f560d5d1592ce0a4c7c5",
@@ -38,7 +38,7 @@
     "native/vulkan/weighted/xcb_wsi.cpp": "045bd7cd81e38046d513186b74140769b2b7bdae262e021b863ed1991833b7b4",
     "software_gpu/drivers/build_weighted_icd.py": "ffdef83a551a45ca651f1da038e7150cc7ea9d5669ae24692af2e2ea2e0853db",
     "software_gpu/drivers/verify_weighted_wsi.py": "a8d05397a3d8fce806319b834544d15f40da2df8e10fb291c6aab739b6663dd7",
-    "software_gpu/drivers/weighted_icd.py": "017cd53bbfcb7c15941ab123d7041e2fecdd785c88042590d7ae0504d8a9473b"
+    "software_gpu/drivers/weighted_icd.py": "046128a3dfc0402d82f842b19ecb03e0a513f0b2eb0abe6429feae9354649d50"
   },
   "unity_player_verified": false,
   "vulkan_cts_verified": false
