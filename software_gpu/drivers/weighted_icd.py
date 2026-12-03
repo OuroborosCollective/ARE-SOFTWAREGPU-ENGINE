@@ -327,7 +327,9 @@ class Driver:
         requested = {ffi.string(p.ppEnabledExtensionNames[i]).decode("ascii")
                      for i in range(p.enabledExtensionCount)}
         allowed = {vk.VK_KHR_SURFACE_EXTENSION_NAME, vk.VK_KHR_XCB_SURFACE_EXTENSION_NAME}
-        require(requested <= allowed and len(requested) == p.enabledExtensionCount
+        # The Khronos loader may pass the same core extension name more than
+        # once when the application also listed it. Names are a set here.
+        require(requested <= allowed
                 and all(self.native_extension_admitted(name.encode("ascii"), 0)
                         for name in requested)
                 and (vk.VK_KHR_XCB_SURFACE_EXTENSION_NAME not in requested
