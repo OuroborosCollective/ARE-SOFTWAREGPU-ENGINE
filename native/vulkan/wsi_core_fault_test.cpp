@@ -3,7 +3,9 @@
 // EVERY allocation point of swapchain creation and packed rendering and proves
 // that each failure is reported as ARE_VK_CORE_OUT_OF_BUDGET with a complete
 // rollback: no exception crosses the C ABI, no arena bytes, device accounting
-// or output buffers are left behind. Part 2 drives the queue and swapchain
+// or output buffers are left behind. Each failure ordinal runs in its own
+// forked process (POSIX only, like the verifier that builds this file), so all
+// ordinals start from the same allocator state. Part 2 drives the queue and swapchain
 // cores of ONE device from several threads; build it with -fsanitize=thread to
 // check the single arena synchronization boundary.
 #include "device.hpp"
@@ -18,6 +20,9 @@
 #include <new>
 #include <thread>
 #include <vector>
+
+#include <sys/wait.h>
+#include <unistd.h>
 
 namespace {
 // Allocation number (1-based, counted while armed) that must fail; 0 = disarmed.
@@ -58,55 +63,93 @@ std::array<double, 23> triangle() {
 constexpr std::uint64_t kFrameBytes = 16ull * 16 * (4 + sizeof(float));
 constexpr long kSweepLimit = 4096;
 
-int allocation_failure_sweep(long* swap_failures, long* render_failures) {
-    // Budget fits EXACTLY one two-image 16x16 swapchain: any arena byte leaked
-    // by a failed attempt makes the final successful attempt impossible.
-    std::uint64_t device = 0;
-    CHECK(are_vk_device_core_create(kFrameBytes * 2, &device) == 0);
+// Outcome of one isolated probe (child exit status). CHECK failures exit 1.
+constexpr int kProbeRolledBack = 0;   // the nth allocation failed; rollback verified
+constexpr int kProbeCompleted = 3;    // fewer than nth allocations: the call succeeded
+
+// Runs one probe in a forked child. Containers keep capacity (hash buckets,
+// vector storage) after a rolled-back attempt, so in-process probes would start
+// from different allocator states and consecutive ordinals could skip a failure
+// point. Every child instead starts from the IDENTICAL parent state, so ordinal
+// nth is exactly the nth allocation of a first attempt. Called only while the
+// process is single-threaded.
+template <typename Probe>
+int isolated(Probe probe) {
+    std::fflush(nullptr);
+    const pid_t child = fork();
+    if (child < 0) return -1;
+    if (child == 0) _exit(probe());
+    int status = 0;
+    if (waitpid(child, &status, 0) != child || !WIFEXITED(status)) return -1;
+    return WEXITSTATUS(status);
+}
+
+// Sweeps ordinals 1, 2, ... until a probe completes without an injected failure.
+template <typename Probe>
+int sweep(Probe probe, long* failures) {
     for (long nth = 1; ; ++nth) {
         CHECK(nth < kSweepLimit);
-        std::uint64_t swap = 77;
-        arm(nth);
-        const int status = are_vk_swapchain_create(device, 16, 16, &swap);
-        const bool fired = disarm();
-        if (!fired) {
-            CHECK(status == ARE_VK_CORE_OK && swap != 0);
-            CHECK(are_vk_device_core_live_objects(device) == 2);
-            CHECK(are_vk_device_core_live_bytes(device) == kFrameBytes * 2);
-            CHECK(are_vk_swapchain_destroy(swap) == ARE_VK_CORE_OK);
-            break;
-        }
-        ++*swap_failures;
+        const int outcome = isolated([&] { return probe(nth); });
+        if (outcome == kProbeCompleted) return 0;
+        CHECK(outcome == kProbeRolledBack);
+        ++*failures;
+    }
+}
+
+// Budget fits EXACTLY one two-image 16x16 swapchain: any arena byte leaked by
+// the failed attempt makes the disarmed retry in the same process impossible.
+int swapchain_probe(std::uint64_t device, long nth) {
+    std::uint64_t swap = 77;
+    arm(nth);
+    const int status = are_vk_swapchain_create(device, 16, 16, &swap);
+    const bool fired = disarm();
+    if (fired) {
         CHECK(status == ARE_VK_CORE_OUT_OF_BUDGET);
         CHECK(swap == 0);
         CHECK(are_vk_device_core_live_objects(device) == 0);
         CHECK(are_vk_device_core_live_bytes(device) == 0);
+        CHECK(are_vk_swapchain_create(device, 16, 16, &swap) == ARE_VK_CORE_OK);
+    } else {
+        CHECK(status == ARE_VK_CORE_OK);
     }
-    CHECK(*swap_failures > 0);
-    CHECK(are_vk_device_core_destroy(device) == 0);
+    CHECK(swap != 0);
+    CHECK(are_vk_device_core_live_objects(device) == 2);
+    CHECK(are_vk_device_core_live_bytes(device) == kFrameBytes * 2);
 
-    // Budget fits EXACTLY one packed triangle buffer plus one 16x16 image.
+    // Storing a frame needs no temporary memory: with EVERY allocation armed
+    // to fail it still succeeds, and the frame reads back exactly.
+    std::vector<std::uint8_t> rgba(16 * 16 * 4, 9), back(16 * 16 * 4);
+    std::vector<float> depth(16 * 16, 0.25f), back_depth(16 * 16);
+    std::uint32_t index = 9;
+    CHECK(are_vk_swapchain_acquire(swap, &index) == ARE_VK_CORE_OK);
+    arm(1);
+    const int stored = are_vk_swapchain_store(swap, index, rgba.data(), rgba.size(),
+                                              depth.data(), depth.size());
+    CHECK(!disarm());
+    CHECK(stored == ARE_VK_CORE_OK);
+    CHECK(are_vk_swapchain_copy_frame(swap, index, back.data(), back.size(),
+                                      back_depth.data(), back_depth.size())
+              == ARE_VK_CORE_OK);
+    CHECK(back == rgba && back_depth == depth);
+    CHECK(are_vk_swapchain_presented(swap, index) == ARE_VK_CORE_OK);
+    CHECK(are_vk_swapchain_destroy(swap) == ARE_VK_CORE_OK);
+    CHECK(are_vk_device_core_live_objects(device) == 0);
+    CHECK(are_vk_device_core_live_bytes(device) == 0);
+    return fired ? kProbeRolledBack : kProbeCompleted;
+}
+
+// Budget fits EXACTLY one packed triangle buffer plus one 16x16 image.
+int render_probe(std::uint64_t device, std::uint64_t queue, long nth) {
     const auto tri = triangle();
-    CHECK(are_vk_device_core_create(sizeof(tri) + kFrameBytes, &device) == 0);
-    std::uint64_t queue = 0;
-    CHECK(are_vk_queue_core_create(device, &queue) == ARE_VK_CORE_OK);
     std::vector<std::uint8_t> rgba(16 * 16 * 4, 0xAB);
     std::vector<float> depth(16 * 16, -1.0f);
-    for (long nth = 1; ; ++nth) {
-        CHECK(nth < kSweepLimit);
-        std::uint64_t c0 = 7, c1 = 7, c2 = 7;
-        arm(nth);
-        const int status = are_vk_queue_render_packed(
-            queue, 16, 16, tri.data(), 1, rgba.data(), rgba.size(),
-            depth.data(), depth.size(), &c0, &c1, &c2);
-        const bool fired = disarm();
-        if (!fired) {
-            CHECK(status == ARE_VK_CORE_OK);
-            CHECK(c0 == 169 && c1 == 66 && c2 == 66);
-            CHECK(rgba[0] != 0xAB && depth[0] == 1.0f);
-            break;
-        }
-        ++*render_failures;
+    std::uint64_t c0 = 7, c1 = 7, c2 = 7;
+    arm(nth);
+    int status = are_vk_queue_render_packed(
+        queue, 16, 16, tri.data(), 1, rgba.data(), rgba.size(),
+        depth.data(), depth.size(), &c0, &c1, &c2);
+    const bool fired = disarm();
+    if (fired) {
         CHECK(status == ARE_VK_CORE_OUT_OF_BUDGET);
         // A failed render never touches the caller's frame or counters.
         CHECK(c0 == 7 && c1 == 7 && c2 == 7);
@@ -114,27 +157,64 @@ int allocation_failure_sweep(long* swap_failures, long* render_failures) {
         for (const auto value : depth) CHECK(value == -1.0f);
         CHECK(are_vk_device_core_live_objects(device) == 1);  // the queue only
         CHECK(are_vk_device_core_live_bytes(device) == 0);
+        status = are_vk_queue_render_packed(
+            queue, 16, 16, tri.data(), 1, rgba.data(), rgba.size(),
+            depth.data(), depth.size(), &c0, &c1, &c2);
     }
-    CHECK(*render_failures > 0);
+    CHECK(status == ARE_VK_CORE_OK);
+    CHECK(c0 == 169 && c1 == 66 && c2 == 66);
+    CHECK(rgba[0] != 0xAB && depth[0] == 1.0f);
+    CHECK(are_vk_device_core_live_objects(device) == 1);
+    CHECK(are_vk_device_core_live_bytes(device) == 0);
+    return fired ? kProbeRolledBack : kProbeCompleted;
+}
 
-    // Queue registration itself: a failed create leaves no device child behind.
-    CHECK(are_vk_queue_core_destroy(queue) == ARE_VK_CORE_OK);
-    long queue_failures = 0;
-    for (long nth = 1; ; ++nth) {
-        CHECK(nth < kSweepLimit);
-        queue = 77;
-        arm(nth);
-        const int status = are_vk_queue_core_create(device, &queue);
-        const bool fired = disarm();
-        if (!fired) {
-            CHECK(status == ARE_VK_CORE_OK && queue != 0);
-            break;
-        }
-        ++queue_failures;
+// Queue registration itself: a failed create leaves no device child behind.
+int queue_probe(std::uint64_t device, long nth) {
+    std::uint64_t queue = 77;
+    arm(nth);
+    const int status = are_vk_queue_core_create(device, &queue);
+    const bool fired = disarm();
+    if (fired) {
         CHECK(status == ARE_VK_CORE_OUT_OF_BUDGET && queue == 0);
         CHECK(are_vk_device_core_live_objects(device) == 0);
+        CHECK(are_vk_queue_core_create(device, &queue) == ARE_VK_CORE_OK);
+    } else {
+        CHECK(status == ARE_VK_CORE_OK);
     }
+    CHECK(queue != 0);
+    CHECK(are_vk_device_core_live_objects(device) == 1);
+    CHECK(are_vk_queue_core_destroy(queue) == ARE_VK_CORE_OK);
+    CHECK(are_vk_device_core_live_objects(device) == 0);
+    return fired ? kProbeRolledBack : kProbeCompleted;
+}
+
+int allocation_failure_sweep(long* swap_failures, long* render_failures) {
+    // The parent only creates the fixtures; every probe runs in its own child,
+    // so the fixtures below stay in their first-use state for each ordinal.
+    std::uint64_t device = 0;
+    CHECK(are_vk_device_core_create(kFrameBytes * 2, &device) == 0);
+    if (int status = sweep([&](long nth) { return swapchain_probe(device, nth); },
+                           swap_failures))
+        return status;
+    CHECK(*swap_failures > 0);
+    CHECK(are_vk_device_core_live_objects(device) == 0);
+
+    long queue_failures = 0;
+    if (int status = sweep([&](long nth) { return queue_probe(device, nth); },
+                           &queue_failures))
+        return status;
     CHECK(queue_failures > 0);
+    CHECK(are_vk_device_core_destroy(device) == 0);
+
+    CHECK(are_vk_device_core_create(sizeof(triangle()) + kFrameBytes, &device) == 0);
+    std::uint64_t queue = 0;
+    CHECK(are_vk_queue_core_create(device, &queue) == ARE_VK_CORE_OK);
+    if (int status = sweep(
+            [&](long nth) { return render_probe(device, queue, nth); },
+            render_failures))
+        return status;
+    CHECK(*render_failures > 0);
     CHECK(are_vk_queue_core_destroy(queue) == ARE_VK_CORE_OK);
     CHECK(are_vk_device_core_destroy(device) == 0);
     return 0;

@@ -168,6 +168,24 @@ public:
         return ResourceStatus::ok;
     }
 
+    // Allocation-free whole-frame write: both lengths are validated first, then
+    // the bytes are copied straight into the image's existing buffers. Nothing
+    // can fail after validation, so there is no partial commit and no temporary
+    // host allocation that could turn a present into a memory failure.
+    ResourceStatus write_image_bytes(ResourceHandle handle, const void* rgba,
+                                     std::size_t rgba_bytes, const void* depth,
+                                     std::size_t depth_cells) noexcept {
+        if (!rgba || !depth) return ResourceStatus::invalid_descriptor;
+        auto it = images_.find(handle);
+        if (it == images_.end()) return ResourceStatus::invalid_handle;
+        auto& image = it->second.image;
+        if (image.rgba.size() != rgba_bytes || image.depth.size() != depth_cells)
+            return ResourceStatus::invalid_descriptor;
+        std::memcpy(image.rgba.data(), rgba, rgba_bytes);
+        std::memcpy(image.depth.data(), depth, depth_cells * sizeof(float));
+        return ResourceStatus::ok;
+    }
+
     ResourceStatus submit(ResourceHandle image_handle, const std::vector<DrawRecord>& records,
                           RasterCounters* output) {
         if (!output) return ResourceStatus::invalid_descriptor;

@@ -22,7 +22,15 @@ namespace {
 
 using are::vulkan::predevice::ResourceQueue;
 
-using LookupFn = void* (*)(const char*);
+// Exactly the exported type of are_vk_lookup_instance/are_vk_lookup_device:
+// PFN_vkVoidFunction (*)(const char*). Calling them through any other function
+// type would be undefined behaviour.
+#if defined(_WIN32)
+using VoidFn = void (__stdcall*)();
+#else
+using VoidFn = void (*)();
+#endif
+using LookupFn = VoidFn (*)(const char*);
 
 struct DeviceCore {
     explicit DeviceCore(std::uint64_t budget) : arena(budget), budget(budget) {}
@@ -74,14 +82,14 @@ LookupFn g_instance_lookup = nullptr;
 LookupFn g_device_lookup = nullptr;
 std::string g_image_path;
 
-void* lookup(const char* name, int table) {
+VoidFn lookup(const char* name, int table) {
     LookupFn fn = table == ARE_VK_ENTRIES_DEVICE ? g_device_lookup : g_instance_lookup;
     return fn ? fn(name) : nullptr;
 }
 
 // "Executable entry" means: the resolved function pointer is real code inside
 // the same ARE-owned library image that exports the ICD interface.
-bool executable_in_are_image(void* fn) {
+bool executable_in_are_image(VoidFn fn) {
     if (!fn) return false;
 #if defined(_WIN32)
     return true;  // Non-null entries only on platforms without dladdr.
@@ -89,7 +97,8 @@ bool executable_in_are_image(void* fn) {
     Dl_info self{}, target{};
     if (!dladdr(reinterpret_cast<const void*>(&executable_in_are_image), &self))
         return false;
-    if (!dladdr(fn, &target) || !target.dli_fname || !self.dli_fname)
+    if (!dladdr(reinterpret_cast<const void*>(fn), &target) ||
+        !target.dli_fname || !self.dli_fname)
         return false;
     return !std::strcmp(target.dli_fname, self.dli_fname);
 #endif

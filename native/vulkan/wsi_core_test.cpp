@@ -32,19 +32,21 @@ std::array<double, 23> triangle() {
              1,0,0, 1,0,0, 1,0,0, 0}};
 }
 
-int dummy_entry() { return 0; }
-int dummy_entry2() { return 0; }
+// Same shape as PFN_vkVoidFunction, the type the ICD lookups really return.
+using VoidFn = void (*)();
+void dummy_entry() {}
+void dummy_entry2() {}
 
-void* lookup_full(const char* name) {
+VoidFn lookup_full(const char* name) {
     // Every ARE WSI entry resolves to executable code in this image.
     (void)name;
-    return reinterpret_cast<void*>(&dummy_entry);
+    return &dummy_entry;
 }
-void* lookup_missing_swapchain(const char* name) {
+VoidFn lookup_missing_swapchain(const char* name) {
     if (!std::strcmp(name, "vkQueuePresentKHR")) return nullptr;
-    return reinterpret_cast<void*>(&dummy_entry2);
+    return &dummy_entry2;
 }
-void* lookup_empty(const char*) { return nullptr; }
+VoidFn lookup_empty(const char*) { return nullptr; }
 
 bool write_frame(const std::string& path, const void* data, std::size_t bytes) {
     std::ofstream file(path, std::ios::binary);

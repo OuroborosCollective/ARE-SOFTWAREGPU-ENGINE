@@ -547,9 +547,20 @@ class Driver:
         if self.native_queue_create(device_core.value, ctypes.byref(queue_core)) != 0:
             self.native_device_destroy(device_core.value)
             return vk.VK_ERROR_INITIALIZATION_FAILED
-        device = self.new("Device", phys, allocated=0, allocations=0, extensions=extensions,
-                          sampler_count=0, sampler_lock=Lock(), native_core=device_core.value)
-        device.queue = self.new("Queue", device.handle, native_core=queue_core.value)
+        device = None
+        try:
+            # Wrapper creation can fail too (object cap): both native cores
+            # must be released on EVERY failure after their creation.
+            device = self.new("Device", phys, allocated=0, allocations=0,
+                              extensions=extensions, sampler_count=0,
+                              sampler_lock=Lock(), native_core=device_core.value)
+            device.queue = self.new("Queue", device.handle, native_core=queue_core.value)
+        except BaseException:
+            if device is not None:
+                self.drop(device.handle)
+            self.native_queue_destroy(queue_core.value)
+            self.native_device_destroy(device_core.value)
+            raise
         out[0] = device.handle
 
     def vkDestroyDevice(self, dev, alloc):
@@ -718,6 +729,10 @@ class Driver:
                                             depth, len(depth)//4)
             if status == 6:
                 return vk.VK_ERROR_OUT_OF_DATE_KHR
+            # A budget failure happens before anything is committed: the image
+            # stays acquired and the wait semaphores stay signaled, so it is a
+            # retryable host-memory error, never device loss.
+            require(status != 5, vk.VK_ERROR_OUT_OF_HOST_MEMORY)
             require(status == 0, vk.VK_ERROR_DEVICE_LOST)
             input_buffer=ctypes.create_string_buffer(raw)
             actual=ctypes.create_string_buffer(len(raw))

@@ -93,19 +93,15 @@ struct FrameRequest {
 int store_frame_in_arena(void* opaque_arena, void* context) {
     auto& arena = *static_cast<ResourceQueue*>(opaque_arena);
     const auto& request = *static_cast<const FrameRequest*>(context);
-    ImageSnapshot snapshot;
-    if (arena.snapshot(request.image, &snapshot) != ResourceStatus::ok)
-        return ARE_VK_CORE_OUT_OF_BUDGET;
-    if (snapshot.rgba.size() != request.rgba_bytes ||
-        snapshot.depth.size() != request.depth_cells)
-        return ARE_VK_CORE_INVALID_ARGUMENT;
-    std::memcpy(snapshot.rgba.data(), request.rgba_in, request.rgba_bytes);
-    std::memcpy(snapshot.depth.data(), request.depth_in,
-                request.depth_cells * sizeof(float));
-    // Atomic staged write through the ResourceQueue image lifetime.
-    if (arena.write_image(request.image, snapshot) != ResourceStatus::ok)
-        return ARE_VK_CORE_OUT_OF_BUDGET;
-    return ARE_VK_CORE_OK;
+    // Validated, allocation-free copy into the image's existing buffers: a
+    // store can no longer fail for lack of temporary host memory.
+    switch (arena.write_image_bytes(request.image, request.rgba_in,
+                                    request.rgba_bytes, request.depth_in,
+                                    request.depth_cells)) {
+        case ResourceStatus::ok: return ARE_VK_CORE_OK;
+        case ResourceStatus::invalid_handle: return ARE_VK_CORE_UNKNOWN_HANDLE;
+        default: return ARE_VK_CORE_INVALID_ARGUMENT;
+    }
 }
 
 int copy_frame_in_arena(void* opaque_arena, void* context) {
