@@ -1,0 +1,65 @@
+{
+  "frames_16x16": {
+    "A": {
+      "depth_sha256": "cc89a7536cecd6e24df402f499c2f16510c33e7f28a2b5e8a4fb20c687a910eb",
+      "real_xcb_get_image": true,
+      "rgba_sha256": "d0ecc368f37c40e6d19f811eefe3701eb2633f8943d824c1c8d21db58f6bc6f1",
+      "visible_pixels": 120
+    },
+    "B": {
+      "depth_sha256": "cc89a7536cecd6e24df402f499c2f16510c33e7f28a2b5e8a4fb20c687a910eb",
+      "real_xcb_get_image": true,
+      "rgba_sha256": "1ee9d58c7a8516b29b939364be4e2f96d7f6236731947ae431cf6b0ec39291e3",
+      "visible_pixels": 120
+    },
+    "replay": {
+      "depth_sha256": "cc89a7536cecd6e24df402f499c2f16510c33e7f28a2b5e8a4fb20c687a910eb",
+      "real_xcb_get_image": true,
+      "rgba_sha256": "d0ecc368f37c40e6d19f811eefe3701eb2633f8943d824c1c8d21db58f6bc6f1",
+      "visible_pixels": 120
+    }
+  },
+  "independent_xcb_get_image_parity": true,
+  "library_sha256": "0ed18808185dc324f1d4d9b5cf50d3e5e612166869e9991c80744dce370e0b0c",
+  "limited_vulkan_1_0_profile": true,
+  "loader_32x24_receipt_sha256": "f385063c69e8c0fe405f5cdfff7f98ec080e02a6282f832576ff57626d0c8cde",
+  "loader_debug_artifacts": true,
+  "manifest_sha256": "5fefc506acf374a98716c0a2c0341076673a2eb26dfb12db74eba8fb3b6372a7",
+  "native_core_binary_sha256": "0c9f5fda493ab1c7fdc691e8c1f02d1f74512f62b98aa5e99d770f9495eb22ad",
+  "native_core_frames": {
+    "depth_sha256": "441eba936de32c5ed13b8dab0a6cd0043cec2b6ed525a1b987f79e74680215d0",
+    "rgba_sha256": "fd469f0e6f4f038d9ef08fd6674600fd52e9464f244faea72b25a86bccad10f7"
+  },
+  "native_core_stdout": "ARE_WSI_CORE_NATIVE_PASS 169 66 66",
+  "native_device_queue_swapchain_integrated": true,
+  "no_display_rejected": true,
+  "ownership_queue_order_stale_destroy_budget_negatives": true,
+  "protocol": "are.vulkan.issue323-wsi.v1",
+  "real_vulkan_device_queue_submit": true,
+  "real_xcb_surface_swapchain_present": true,
+  "receipt_sha256": "9caf3288aa7cc15485354ceffb35987eb0c0b220601a463971da411d7323f918",
+  "resize_out_of_date_rejected": true,
+  "source_revision": "1a467a9eafbfc6ee3aa8d43b5b1b309795ead201",
+  "source_sha256": {
+    "native/vulkan/device.cpp": "3c2cff22e0003abf649b45aa0e811a4cf1016e143c1476761667da79d2d2f0cc",
+    "native/vulkan/queue.cpp": "012d2c4cbd4ff4af33b240985820f69c862f7a0872e30cc137f48709a6f8976d",
+    "native/vulkan/swapchain.cpp": "6eb755df2a15b06d42600533f04e68baaa7974b8d5968502aff80489fa72fe16",
+    "native/vulkan/weighted/entry.cpp": "96d88d0ec79c9d11f7b1f1ce21fd16e14bb9d280c2e9f560d5d1592ce0a4c7c5",
+    "native/vulkan/weighted/wsi_draw_probe.cpp": "65df5e2bc41ede8482b5ba73e83f38d10329f62bd41d1dd5f4927c8d8a0d1571",
+    "native/vulkan/wsi_core_test.cpp": "4551b74fd8d92627fec1810fea326bd2e463b6bea35d26022bb37b3fd0cf4940",
+    "native/vulkan/wsi_xcb.cpp": "ab0bc15f8f520050ee772d9b25f34a8dd5fba3d977b48f9401aaed13a321d1a5",
+    "software_gpu/drivers/build_weighted_icd.py": "ffdef83a551a45ca651f1da038e7150cc7ea9d5669ae24692af2e2ea2e0853db",
+    "software_gpu/drivers/verify_vulkan_wsi.py": "84e922a11c167c1941f00ebf1ebc586a53f3b2da1f846e405bdf1b3c170a1c49",
+    "software_gpu/drivers/weighted_icd.py": "017cd53bbfcb7c15941ab123d7041e2fecdd785c88042590d7ae0504d8a9473b"
+  },
+  "unity_player_verified": false,
+  "vulkan_cts_verified": false,
+  "vulkan_validation_verified": true,
+  "wolfram_parity": {
+    "candidate_samples": 169,
+    "covered_samples": 66,
+    "inverse_area": "1/144",
+    "normalized_barycentric_sum": 1,
+    "shaded_samples": 66
+  }
+}

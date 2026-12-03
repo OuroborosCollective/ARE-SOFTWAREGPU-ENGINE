@@ -1,0 +1,45 @@
+{
+  "actual_vk_queue_present_khr": true,
+  "frames": {
+    "A": {
+      "depth_sha256": "fb05fcff09184665205a8c13099087551c41fe354ca6c19ad2fb4f9eb3e5da1b",
+      "rgba_bytes": 3072,
+      "rgba_sha256": "23666fc9eba3c4db3a4e5c2da6a365ea656896e000ff4fc2c0a6b181090f64ad",
+      "visible_pixels": 384
+    },
+    "B": {
+      "depth_sha256": "fb05fcff09184665205a8c13099087551c41fe354ca6c19ad2fb4f9eb3e5da1b",
+      "rgba_bytes": 3072,
+      "rgba_sha256": "904d3ed510928e5e70c36ef8fc10a721020645106b6d64610bc2f9a415b4faa0",
+      "visible_pixels": 384
+    }
+  },
+  "independent_xcb_get_image_parity": true,
+  "invalid_window_and_present_before_render_rejected": true,
+  "library_sha256": "0ed18808185dc324f1d4d9b5cf50d3e5e612166869e9991c80744dce370e0b0c",
+  "limited_vulkan_1_0_profile": true,
+  "manifest_sha256": "5fefc506acf374a98716c0a2c0341076673a2eb26dfb12db74eba8fb3b6372a7",
+  "no_display_rejected": true,
+  "probe_sha256": {
+    "wsi_draw_probe": "405f28492a69aa58beb2af5b17debdd76952986e697e351f928561b088083e95",
+    "wsi_probe": "d7c2eaf3f2b37569fb50d1e652abbbaac59df8520f985960bf65cd4d3e690835"
+  },
+  "protocol": "are.vulkan.xcb-native-wsi.v1",
+  "real_vulkan_device_queue_submit": true,
+  "real_xcb_surface_and_swapchain": true,
+  "receipt_sha256": "f385063c69e8c0fe405f5cdfff7f98ec080e02a6282f832576ff57626d0c8cde",
+  "resize_out_of_date_rejected": true,
+  "source_revision": "1a467a9eafbfc6ee3aa8d43b5b1b309795ead201",
+  "source_sha256": {
+    "native/raster/driver_adapter.cpp": "d2815adfe4ed6148bf704541b6180863b4259ad778be67baf9766a09d9197bd8",
+    "native/vulkan/weighted/entry.cpp": "96d88d0ec79c9d11f7b1f1ce21fd16e14bb9d280c2e9f560d5d1592ce0a4c7c5",
+    "native/vulkan/weighted/wsi_draw_probe.cpp": "65df5e2bc41ede8482b5ba73e83f38d10329f62bd41d1dd5f4927c8d8a0d1571",
+    "native/vulkan/weighted/wsi_probe.cpp": "2c9f5fdb20739fe2183eb52fdf92076e098090a47f0f95472f779e6f5d1a5e89",
+    "native/vulkan/weighted/xcb_wsi.cpp": "045bd7cd81e38046d513186b74140769b2b7bdae262e021b863ed1991833b7b4",
+    "software_gpu/drivers/build_weighted_icd.py": "ffdef83a551a45ca651f1da038e7150cc7ea9d5669ae24692af2e2ea2e0853db",
+    "software_gpu/drivers/verify_weighted_wsi.py": "a8d05397a3d8fce806319b834544d15f40da2df8e10fb291c6aab739b6663dd7",
+    "software_gpu/drivers/weighted_icd.py": "017cd53bbfcb7c15941ab123d7041e2fecdd785c88042590d7ae0504d8a9473b"
+  },
+  "unity_player_verified": false,
+  "vulkan_cts_verified": false
+}

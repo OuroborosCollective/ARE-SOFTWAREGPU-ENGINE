@@ -1,0 +1,32 @@
+Issue 323 test summary, commit 1a467a9eafbfc6ee3aa8d43b5b1b309795ead201
+
+1. Vulkan contract tests
+Command:
+  python3 -m unittest discover -s software_gpu/tests -p 'test_vulkan*.py' -v
+Result:
+  Ran 39 tests in 0.010s
+  OK (skipped=4)
+Exit: 0
+
+2. Windows fail-closed compile and execution
+Command:
+  g++ -std=c++17 -Wall -Wextra -Werror -DARE_WSI_XCB_SUPPORTED=0 \
+    -Inative/vulkan native/vulkan/wsi_unsupported_test.cpp \
+    native/vulkan/wsi_xcb.cpp -lxcb -o /tmp/wsi_unsupported_test
+  /tmp/wsi_unsupported_test
+Result: exit 0, no XCB backend reported as usable.
+
+3. Full Python discovery suite
+The aggregate discovery run was started but did not complete. It blocked in an
+unrelated stopped coverage_gate/ffmpeg child process and was terminated
+(exit 143). It is not reported as green. The targeted Vulkan suite above is the
+relevant contract evidence for this change.
+
+4. Issue 323 WSI verifier
+Command and results are in README.md and final/receipt.json.
+Exit: 0, receipt SHA-256
+9caf3288aa7cc15485354ceffb35987eb0c0b220601a463971da411d7323f918.
+
+5. Khronos CTS
+Blocked before the first test; see cts-blocked.stdout and README.md.
+Not a pass.

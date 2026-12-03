@@ -1,0 +1,3 @@
+WolframLanguageEvaluator query: exact half-pixel top-left raster for v={{2,2},{2,14},{14,2}}, 16x16 frame, z=1/2, red.
+Result:
+<|"inverse_area" -> 1/144, "candidate_samples" -> 169, "covered_samples" -> 66, "shaded_samples" -> 66, "min_normalized_barycentric_sum" -> 1, "max_normalized_barycentric_sum" -> 1, "minimum_barycentric_coordinate" -> 1/24, "maximum_barycentric_coordinate" -> 11/12|>
