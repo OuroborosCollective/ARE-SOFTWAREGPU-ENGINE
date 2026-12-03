@@ -42,15 +42,28 @@ are reproducible build products and are intentionally not committed.
 
 ## Blocked, not passed
 
-Khronos dEQP-VK was built successfully (1537/1537), but the first CTS slice
-never reached a test. The unmodified CTS requests a Vulkan 1.4 instance and the
-system loader rejects the honestly Vulkan-1.0 ICD manifest with
-`VK_ERROR_INCOMPATIBLE_DRIVER` before the ARE driver entry point is called.
-A local, uncommitted harness cap to Vulkan 1.0 still failed to reach a test.
-`cts-blocked.stdout` preserves the exact fatal output. The manifest was not
-raised to 1.4 to bypass this gate.
+Khronos dEQP-VK was built successfully (1537/1537). The unmodified CTS requests
+a Vulkan 1.4 instance and the system loader rejects the honestly Vulkan-1.0 ICD
+manifest with `VK_ERROR_INCOMPATIBLE_DRIVER` before the ARE driver entry point.
+`cts-blocked.stdout` preserves that fatal output.
 
-`vulkan_cts_verified` is therefore `false` in the receipt. This evidence is not
+A local, uncommitted CTS harness was then capped to Vulkan 1.0 and its default
+queue selection was changed from a compute requirement to the graphics queue
+actually exposed by this driver. With those harness-only changes:
+
+- `dEQP-VK.api.smoke.create_sampler` passes (1/1). This is a real dEQP test
+  result, but a narrow object-creation slice, not WSI or certification.
+- `dEQP-VK.api.smoke.triangle` reaches the test and fails at the readback
+  buffer because this driver does not implement `TRANSFER_DST` buffers/copies.
+- `dEQP-VK.api.smoke.create_shader` fails because only the pinned ARE shader
+  pair is admitted.
+- `dEQP-VK.wsi.xcb.swapchain.create.min_image_count` reaches surface creation
+  and fails with `VK_ERROR_SURFACE_LOST_KHR`. The CTS window is not viewable at
+  that point, while the narrow ARE profile deliberately admits only viewable
+  windows. No WSI CTS slice passes.
+
+`vulkan_cts_verified` is therefore `false` in the receipt. The manifest was not
+raised to 1.4 and no unsupported extension was advertised. This evidence is not
 a CTS pass, not Unity certification, and must not close parent #313.
 
 ## Concurrency note

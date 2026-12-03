@@ -42,9 +42,13 @@ missing XCB backend fails closed; it is not Windows WSI support.
 Khronos CTS; generic Vulkan application shaders; Vulkan 1.1+; Wayland;
 Windows WDDM; real Unity 6 Player, Editor or Scene View using ARE; native
 Unity-rendered frame; global system driver installation; and gameplay FPS.
-The local dEQP-VK build succeeds, but a CTS slice is blocked before its first
-test because the system loader rejects the honestly Vulkan-1.0 manifest when
-the unmodified CTS requests a 1.4 instance. A locally capped CTS harness still
-failed to reach a test result. This is not a CTS pass and the manifest is not
-being raised to 1.4 merely to bypass the gate. Do not close parent #313 based
+The local dEQP-VK build succeeds. The unmodified CTS is rejected before its
+first test because it requests a 1.4 instance and the loader refuses the honest
+Vulkan-1.0 manifest. With a local, uncommitted harness capped to 1.0 and a
+graphics-queue fallback, `dEQP-VK.api.smoke.create_sampler` passes. Triangle,
+generic shader and WSI XCB swapchain slices do not: transfer copies and generic
+shaders are intentionally unsupported, and the WSI slice reaches surface
+creation but reports `VK_ERROR_SURFACE_LOST_KHR` for a not-yet-viewable CTS
+window. No WSI CTS slice passes and this is not a CTS certification. The
+manifest is not raised to 1.4 to bypass the gate. Do not close parent #313 based
 only on this narrow Vulkan XCB proof.
