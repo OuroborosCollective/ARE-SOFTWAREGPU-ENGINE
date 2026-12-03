@@ -79,7 +79,8 @@ def enumerate_one(count, output, value):
 def image_spec(info):
     e = info.extent
     require(info.imageType == vk.VK_IMAGE_TYPE_2D and info.format in (RGBA, DEPTH)
-            and info.tiling == vk.VK_IMAGE_TILING_LINEAR and e.depth == 1
+            and info.tiling in (vk.VK_IMAGE_TILING_LINEAR, vk.VK_IMAGE_TILING_OPTIMAL)
+            and e.depth == 1
             and 0 < e.width <= 4096 and 0 < e.height <= 4096 and e.width * e.height <= 4194304
             and info.mipLevels == info.arrayLayers == info.samples == 1,
             vk.VK_ERROR_FORMAT_NOT_SUPPORTED)
