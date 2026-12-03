@@ -150,6 +150,42 @@ public:
         return ResourceStatus::ok;
     }
 
+    // Atomic whole-frame write: stage a complete RGBA8/Float32 snapshot and
+    // swap it in only when the owned buffers validate. No partial commit.
+    ResourceStatus write_image(ResourceHandle handle, const ImageSnapshot& source) {
+        auto it = images_.find(handle);
+        if (it == images_.end()) return ResourceStatus::invalid_handle;
+        const std::size_t pixels = std::size_t(it->second.width) * it->second.height;
+        if (source.rgba.size() != pixels * 4 || source.depth.size() != pixels)
+            return ResourceStatus::invalid_descriptor;
+        try {
+            ImageSnapshot staged = source;
+            it->second.image.rgba.swap(staged.rgba);
+            it->second.image.depth.swap(staged.depth);
+        } catch (const std::bad_alloc&) {
+            return ResourceStatus::out_of_budget;
+        }
+        return ResourceStatus::ok;
+    }
+
+    // Allocation-free whole-frame write: both lengths are validated first, then
+    // the bytes are copied straight into the image's existing buffers. Nothing
+    // can fail after validation, so there is no partial commit and no temporary
+    // host allocation that could turn a present into a memory failure.
+    ResourceStatus write_image_bytes(ResourceHandle handle, const void* rgba,
+                                     std::size_t rgba_bytes, const void* depth,
+                                     std::size_t depth_cells) noexcept {
+        if (!rgba || !depth) return ResourceStatus::invalid_descriptor;
+        auto it = images_.find(handle);
+        if (it == images_.end()) return ResourceStatus::invalid_handle;
+        auto& image = it->second.image;
+        if (image.rgba.size() != rgba_bytes || image.depth.size() != depth_cells)
+            return ResourceStatus::invalid_descriptor;
+        std::memcpy(image.rgba.data(), rgba, rgba_bytes);
+        std::memcpy(image.depth.data(), depth, depth_cells * sizeof(float));
+        return ResourceStatus::ok;
+    }
+
     ResourceStatus submit(ResourceHandle image_handle, const std::vector<DrawRecord>& records,
                           RasterCounters* output) {
         if (!output) return ResourceStatus::invalid_descriptor;
@@ -180,6 +216,9 @@ public:
         }
         RasterCounters totals{};
         const auto width = image_it->second.width, height = image_it->second.height;
+        // A failed staging allocation is a budget failure, never an exception
+        // escaping the queue; the live image is untouched (nothing committed).
+        try {
         for (const auto& record : records) {
             const auto& source = buffers_.find(record.packed_buffer)->second.bytes;
             std::vector<double> aligned(record.triangle_count*23);
@@ -205,6 +244,9 @@ public:
             totals.candidate_samples += counts[0];
             totals.covered_samples += counts[1];
             totals.shaded_samples += counts[2];
+        }
+        } catch (const std::bad_alloc&) {
+            return ResourceStatus::out_of_budget;
         }
         // No expected allocation: swap owned storage into the live image.
         image_it->second.image.rgba.swap(staged.rgba);

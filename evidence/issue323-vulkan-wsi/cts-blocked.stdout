@@ -1,0 +1,5 @@
+Writing test log into /tmp/cts.qpa
+dEQP Core 05ca62dcffe1353d8e058a6a9d759e3fa1007449 (0x05ca62dc) starting..
+  target implementation = 'Default'
+FATAL ERROR: vk.createInstance(pCreateInfo, pAllocator, &object): VK_ERROR_INCOMPATIBLE_DRIVER at vkRefUtilImpl.inl:452
+Killed

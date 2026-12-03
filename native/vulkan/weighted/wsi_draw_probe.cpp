@@ -4,6 +4,7 @@
 #include <xcb/xcb.h>
 #include <cstdlib>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -28,8 +29,8 @@ static std::vector<uint32_t> readShader(const std::string& path) {
     return words;
 }
 
-static void run(const std::string& dir, const std::string& output, bool alternate) {
-    constexpr uint32_t width = 32, height = 24;
+static void run(const std::string& dir, const std::string& output, bool alternate,
+                uint32_t width, uint32_t height, bool validation_safe) {
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.apiVersion = VK_API_VERSION_1_0;
     xcb_connection_t* xc = xcb_connect(nullptr, nullptr);
@@ -123,7 +124,7 @@ static void run(const std::string& dir, const std::string& output, bool alternat
     early.swapchainCount=1; early.pSwapchains=&swapchain; early.pImageIndices=&index;
     VkQueue queue{};
     vkGetDeviceQueue(device, 0, 0, &queue);
-    if(present(queue,&early)==VK_SUCCESS)
+    if(!validation_safe && present(queue,&early)==VK_SUCCESS)
         throw std::runtime_error("Present-before-render was accepted");
     auto allocate = [&](VkMemoryRequirements req) {
         VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
@@ -214,7 +215,8 @@ static void run(const std::string& dir, const std::string& output, bool alternat
     vin.vertexAttributeDescriptionCount=2; vin.pVertexAttributeDescriptions=attr;
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     ia.topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    VkViewport vp{0,0,width,height,0,1}; VkRect2D rect{{0,0},{width,height}};
+    VkViewport vp{0,0,static_cast<float>(width),static_cast<float>(height),0,1};
+    VkRect2D rect{{0,0},{width,height}};
     VkPipelineViewportStateCreateInfo vs{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
     vs.viewportCount=vs.scissorCount=1; vs.pViewports=&vp; vs.pScissors=&rect;
     VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
@@ -276,14 +278,31 @@ static void run(const std::string& dir, const std::string& output, bool alternat
     CHECK(vkWaitForFences(device,1,&fence,VK_TRUE,1000000000));
     vkDestroyFence(device,fence,nullptr);
     CHECK(vkQueueWaitIdle(queue));
+    // Read the depth attachment, then destroy it BEFORE presenting. All work
+    // that used it has completed, so this is valid Vulkan; the driver must
+    // present from its own frame of record, not from client-owned depth memory.
+    std::vector<char> depthBytes(size_t(width)*height*4);
+    {
+        VkImageSubresource subresource{VK_IMAGE_ASPECT_DEPTH_BIT,0,0};
+        VkSubresourceLayout sublayout{};
+        vkGetImageSubresourceLayout(device,images[1],&subresource,&sublayout);
+        CHECK(vkMapMemory(device,memory[1],0,VK_WHOLE_SIZE,0,&mapped));
+        for (uint32_t y=0;y<height;++y)
+            std::memcpy(depthBytes.data()+size_t(y)*width*4,
+                        static_cast<const char*>(mapped)+sublayout.offset+y*sublayout.rowPitch,
+                        size_t(width)*4);
+        vkUnmapMemory(device,memory[1]);
+    }
+    vkDestroyFramebuffer(device,fb,nullptr);
+    vkDestroyImageView(device,views[1],nullptr);
+    vkDestroyImage(device,images[1],nullptr);
+    vkFreeMemory(device,memory[1],nullptr);
     VkPresentInfoKHR pi2{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     pi2.waitSemaphoreCount=1;pi2.pWaitSemaphores=&drawFinished;
     pi2.swapchainCount=1;pi2.pSwapchains=&swapchain;pi2.pImageIndices=&index;
     CHECK(present(queue,&pi2));
+    CHECK(vkQueueWaitIdle(queue));
     for (int i=0;i<2;++i) {
-        VkImageSubresource subresource{i ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,0,0};
-        VkSubresourceLayout sublayout{};
-        vkGetImageSubresourceLayout(device,images[i],&subresource,&sublayout);
         std::ofstream file(output + (i ? ".depth" : ".rgba"), std::ios::binary);
         if (i==0) {
             xcb_generic_error_t* readerror=nullptr;
@@ -302,16 +321,40 @@ static void run(const std::string& dir, const std::string& output, bool alternat
             }
             std::free(reply);
         } else {
-            CHECK(vkMapMemory(device,memory[i],0,VK_WHOLE_SIZE,0,&mapped));
-            for (uint32_t y=0;y<height;++y)
-                file.write(static_cast<const char*>(mapped)+sublayout.offset+y*sublayout.rowPitch,width*4);
-            vkUnmapMemory(device,memory[i]);
+            file.write(depthBytes.data(),static_cast<std::streamsize>(depthBytes.size()));
         }
         file.close();
         if (!file) throw std::runtime_error("external framebuffer readback failed");
     }
+    if (!validation_safe) {
+        // Acquire timeout contract with every image held by the application:
+        // timeout 0 reports VK_NOT_READY at once, a finite timeout waits and
+        // then reports VK_TIMEOUT. Neither may signal the fence.
+        VkFenceCreateInfo holdInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        VkFence hold[3]{};
+        for (auto& item : hold) CHECK(vkCreateFence(device,&holdInfo,nullptr,&item));
+        uint32_t held[2]{9,9}, none=9;
+        CHECK(acquireNext(device,swapchain,0,VK_NULL_HANDLE,hold[0],&held[0]));
+        CHECK(acquireNext(device,swapchain,0,VK_NULL_HANDLE,hold[1],&held[1]));
+        if (held[0]>=2 || held[1]>=2 || held[0]==held[1])
+            throw std::runtime_error("Two distinct swapchain images were not acquired");
+        const auto notReady=acquireNext(device,swapchain,0,VK_NULL_HANDLE,hold[2],&none);
+        if (notReady != VK_NOT_READY)
+            throw std::runtime_error("Zero-timeout acquire with all images held returned " +
+                                     std::to_string(notReady) + ", expected VK_NOT_READY");
+        const auto started=std::chrono::steady_clock::now();
+        const auto timedOut=acquireNext(device,swapchain,30000000ull,VK_NULL_HANDLE,hold[2],&none);
+        const auto waited=std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now()-started).count();
+        if (timedOut != VK_TIMEOUT || waited < 25)
+            throw std::runtime_error("Finite-timeout acquire returned " + std::to_string(timedOut) +
+                                     " after " + std::to_string(waited) + " ms, expected VK_TIMEOUT after 30 ms");
+        if (vkGetFenceStatus(device,hold[2]) != VK_NOT_READY)
+            throw std::runtime_error("Failed acquire signaled its fence");
+        for (auto& item : hold) vkDestroyFence(device,item,nullptr);
+    }
     // Actual client-owned X11 resize, then Vulkan must reject old swapchain.
-    const std::uint32_t resize_value[] = {31};
+    const std::uint32_t resize_value[] = {width - 1};
     auto resize_cookie = xcb_configure_window_checked(xc, window,
         XCB_CONFIG_WINDOW_WIDTH, resize_value);
     auto* resize_error = xcb_request_check(xc, resize_cookie);
@@ -328,16 +371,10 @@ static void run(const std::string& dir, const std::string& output, bool alternat
     vkDestroyFence(device,resizeFence,nullptr);
     vkDestroyCommandPool(device,pool,nullptr);
     vkDestroyPipeline(device,pipeline,nullptr);
-    vkDestroyFramebuffer(device,fb,nullptr);
     vkDestroyRenderPass(device,pass,nullptr);
-    for (int i=0;i<2;++i) {
-        vkDestroyShaderModule(device,modules[i],nullptr);
-        vkDestroyImageView(device,views[i],nullptr);
-        if(i==1) {
-            vkDestroyImage(device,images[i],nullptr);
-            vkFreeMemory(device,memory[i],nullptr);
-        }
-    }
+    // Framebuffer and depth attachment were already destroyed before present.
+    for (int i=0;i<2;++i) vkDestroyShaderModule(device,modules[i],nullptr);
+    vkDestroyImageView(device,views[0],nullptr);
     vkDestroyBuffer(device,vb,nullptr); vkFreeMemory(device,vm,nullptr);
     vkDestroySemaphore(device,imageReady,nullptr);
     vkDestroySemaphore(device,drawFinished,nullptr);
@@ -348,8 +385,16 @@ static void run(const std::string& dir, const std::string& output, bool alternat
     xcb_destroy_window(xc,window); xcb_flush(xc); xcb_disconnect(xc);
 }
 int main(int argc, char** argv) {
-    if (argc != 3 && argc != 4) return 2;
-    if (argc == 4 && std::strcmp(argv[3], "rgb-cycle") != 0) return 2;
-    try { run(argv[1],argv[2],argc==4); return 0; }
+    if (argc != 3 && argc != 4 && argc != 5) return 2;
+    bool alternate = false;
+    bool validation_safe = false;
+    uint32_t width = 32, height = 24;
+    for (int i = 3; i < argc; ++i) {
+        if (!std::strcmp(argv[i], "rgb-cycle")) alternate = true;
+        else if (!std::strcmp(argv[i], "16x16")) { width = 16; height = 16; }
+        else if (!std::strcmp(argv[i], "validation-safe")) validation_safe = true;
+        else return 2;
+    }
+    try { run(argv[1],argv[2],alternate,width,height,validation_safe); return 0; }
     catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

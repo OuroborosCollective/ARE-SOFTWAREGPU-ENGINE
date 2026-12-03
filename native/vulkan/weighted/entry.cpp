@@ -9,6 +9,10 @@
 #include <cstring>
 #include <initializer_list>
 #include <mutex>
+#include "device.hpp"
+#include "queue.hpp"
+#include "swapchain.hpp"
+#include "wsi_xcb.hpp"
 
 namespace {
 std::once_flag init;
@@ -55,6 +59,15 @@ long invoke(const char* name, std::initializer_list<uintptr_t> args) {
 }
 #include "are_dispatch.inc"
 } // namespace
+
+// Real ICD-owned lookup entry points. Device admission verifies that these
+// resolve inside this exact ARE DSO before announcing VK_KHR_* extensions.
+extern "C" PFN_vkVoidFunction are_vk_lookup_instance(const char* name) {
+    return lookupInstance(name);
+}
+extern "C" PFN_vkVoidFunction are_vk_lookup_device(const char* name) {
+    return lookupDevice(name);
+}
 
 extern "C" VKAPI_ATTR VkResult VKAPI_CALL vk_icdNegotiateLoaderICDInterfaceVersion(uint32_t* v) {
     if (!v || *v < 2) return VK_ERROR_INCOMPATIBLE_DRIVER;
