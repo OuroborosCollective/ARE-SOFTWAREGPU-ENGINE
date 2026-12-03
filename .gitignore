@@ -26,3 +26,7 @@ run-output/
 .env
 .env.*
 !.env.example
+
+# Local Serena MCP state and CTS result files
+.serena/
+/TestResults.qpa

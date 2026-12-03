@@ -150,6 +150,24 @@ public:
         return ResourceStatus::ok;
     }
 
+    // Atomic whole-frame write: stage a complete RGBA8/Float32 snapshot and
+    // swap it in only when the owned buffers validate. No partial commit.
+    ResourceStatus write_image(ResourceHandle handle, const ImageSnapshot& source) {
+        auto it = images_.find(handle);
+        if (it == images_.end()) return ResourceStatus::invalid_handle;
+        const std::size_t pixels = std::size_t(it->second.width) * it->second.height;
+        if (source.rgba.size() != pixels * 4 || source.depth.size() != pixels)
+            return ResourceStatus::invalid_descriptor;
+        try {
+            ImageSnapshot staged = source;
+            it->second.image.rgba.swap(staged.rgba);
+            it->second.image.depth.swap(staged.depth);
+        } catch (const std::bad_alloc&) {
+            return ResourceStatus::out_of_budget;
+        }
+        return ResourceStatus::ok;
+    }
+
     ResourceStatus submit(ResourceHandle image_handle, const std::vector<DrawRecord>& records,
                           RasterCounters* output) {
         if (!output) return ResourceStatus::invalid_descriptor;

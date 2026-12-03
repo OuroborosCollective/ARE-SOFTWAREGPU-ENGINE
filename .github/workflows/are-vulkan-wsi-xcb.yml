@@ -1,0 +1,99 @@
+name: ARE Issue 323 native Vulkan XCB WSI
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'native/vulkan/**'
+      - 'native/raster/**'
+      - 'native/symbolic/core.hpp'
+      - 'software_gpu/drivers/**'
+      - 'software_gpu/tests/test_vulkan*.py'
+      - '.github/workflows/are-vulkan-wsi-xcb.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'native/vulkan/**'
+      - 'native/raster/**'
+      - 'native/symbolic/core.hpp'
+      - 'software_gpu/drivers/**'
+      - 'software_gpu/tests/test_vulkan*.py'
+      - '.github/workflows/are-vulkan-wsi-xcb.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux-xvfb:
+    name: Linux real loader, Xvfb, native cores and validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install real Vulkan, validation, XCB and Xvfb dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-dev libvulkan-dev vulkan-tools vulkan-validationlayers glslang-tools spirv-tools libxcb1-dev xvfb xauth
+          python -m pip install --disable-pip-version-check 'numpy>=1.26,<3' 'vulkan==1.3.275.1'
+      - name: Native contracts and Issue 323 real-window receipt
+        env:
+          EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
+          export PYTHONPATH="$PWD:$(python -c 'import site; print(site.getsitepackages()[0])')"
+          python -m unittest software_gpu.tests.test_weighted_wsi_registry
+          python -m software_gpu.drivers.verify_vulkan_wsi evidence-local/issue323 --expected-revision "$EXPECTED_REVISION"
+          export ARE_DESCRIPTOR_TEST_ICD="$PWD/evidence-local/issue323/loader-32x24/icd/libare_weighted.so"
+          python -m unittest software_gpu.tests.test_vulkan_buffer_contract software_gpu.tests.test_vulkan_descriptor_contract software_gpu.tests.test_vulkan_indexed_buffer_contract software_gpu.tests.test_vulkan_sampler_contract -v
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          r=json.loads(Path('evidence-local/issue323/receipt.json').read_text())
+          assert r['real_vulkan_device_queue_submit']
+          assert r['independent_xcb_get_image_parity']
+          assert r['vulkan_validation_verified']
+          assert r['frames_16x16']['A']['rgba_sha256']==r['frames_16x16']['replay']['rgba_sha256']
+          assert not r['vulkan_cts_verified'] and not r['unity_player_verified']
+          print('ARE_ISSUE323_LINUX_XVFB_GATE_PASS', r['receipt_sha256'])
+          PY
+      - name: Archive Linux evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: are-issue323-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          path: evidence-local/issue323/
+          if-no-files-found: ignore
+          retention-days: 30
+  windows-fail-closed:
+    name: Windows XCB unsupported fails closed (not WSI success)
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build and run native unsupported-platform admission
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          New-Item -ItemType Directory -Force evidence-local | Out-Null
+          cl /nologo /std:c++17 /W4 /WX /Inative\vulkan native\vulkan\wsi_xcb.cpp native\vulkan\wsi_unsupported_test.cpp /Fe:evidence-local\wsi_unsupported.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\evidence-local\wsi_unsupported.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-FileHash evidence-local\wsi_unsupported.exe -Algorithm SHA256 | Format-List
+      - name: Archive Windows fail-closed evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: are-issue323-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: evidence-local/
+          if-no-files-found: ignore
+          retention-days: 30

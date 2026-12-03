@@ -230,6 +230,62 @@ class Driver:
                                     ctypes.c_uint32, ctypes.c_uint32,
                                     ctypes.c_void_p, ctypes.c_uint64)
         self.xcb_present.restype = ctypes.c_int
+        self.xcb_read_window = lib.are_xcb_read_window
+        self.xcb_read_window.argtypes = (ctypes.c_void_p, ctypes.c_uint32,
+                                         ctypes.c_void_p, ctypes.c_uint64,
+                                         ctypes.POINTER(ctypes.c_uint32),
+                                         ctypes.POINTER(ctypes.c_uint32))
+        self.xcb_read_window.restype = ctypes.c_int
+
+        def bind(name, result, *args):
+            fn = getattr(lib, name)
+            fn.argtypes, fn.restype = args, result
+            return fn
+
+        u32p, u64p = ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint64)
+        lookup_type = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_char_p)
+        instance_lookup = lookup_type(("are_vk_lookup_instance", lib))
+        device_lookup = lookup_type(("are_vk_lookup_device", lib))
+        self.native_bind_entries = bind("are_vk_device_bind_entries", None,
+                                        ctypes.c_void_p, ctypes.c_void_p)
+        self.native_bind_entries(ctypes.cast(instance_lookup, ctypes.c_void_p),
+                                 ctypes.cast(device_lookup, ctypes.c_void_p))
+        self.native_extension_admitted = bind("are_vk_device_extension_admitted", ctypes.c_int,
+                                               ctypes.c_char_p, ctypes.c_int)
+        self.native_device_create = bind("are_vk_device_core_create", ctypes.c_int,
+                                         ctypes.c_uint64, u64p)
+        self.native_device_destroy = bind("are_vk_device_core_destroy", ctypes.c_int,
+                                          ctypes.c_uint64)
+        self.native_device_live_bytes = bind("are_vk_device_core_live_bytes", ctypes.c_uint64,
+                                             ctypes.c_uint64)
+        self.native_device_live_objects = bind("are_vk_device_core_live_objects", ctypes.c_uint64,
+                                               ctypes.c_uint64)
+        self.native_queue_create = bind("are_vk_queue_core_create", ctypes.c_int,
+                                        ctypes.c_uint64, u64p)
+        self.native_queue_destroy = bind("are_vk_queue_core_destroy", ctypes.c_int,
+                                         ctypes.c_uint64)
+        self.native_begin_submit = bind("are_vk_queue_begin_submit", ctypes.c_int,
+                                        ctypes.c_uint64, u64p)
+        self.native_end_submit = bind("are_vk_queue_end_submit", ctypes.c_int,
+                                      ctypes.c_uint64, ctypes.c_uint64)
+        self.native_begin_present = bind("are_vk_queue_begin_present", ctypes.c_int,
+                                         ctypes.c_uint64, u64p)
+        self.native_end_present = bind("are_vk_queue_end_present", ctypes.c_int,
+                                       ctypes.c_uint64, ctypes.c_uint64)
+        self.native_swap_create = bind("are_vk_swapchain_create", ctypes.c_int,
+                                       ctypes.c_uint64, ctypes.c_uint32, ctypes.c_uint32, u64p)
+        self.native_swap_destroy = bind("are_vk_swapchain_destroy", ctypes.c_int,
+                                        ctypes.c_uint64)
+        self.native_swap_retire = bind("are_vk_swapchain_retire", ctypes.c_int,
+                                       ctypes.c_uint64)
+        self.native_swap_acquire = bind("are_vk_swapchain_acquire", ctypes.c_int,
+                                        ctypes.c_uint64, u32p)
+        self.native_swap_store = bind("are_vk_swapchain_store", ctypes.c_int,
+                                      ctypes.c_uint64, ctypes.c_uint32,
+                                      ctypes.c_void_p, ctypes.c_uint64,
+                                      ctypes.c_void_p, ctypes.c_uint64)
+        self.native_swap_presented = bind("are_vk_swapchain_presented", ctypes.c_int,
+                                          ctypes.c_uint64, ctypes.c_uint32)
 
     def dispatch(self, name, *args):
         try:
@@ -271,6 +327,8 @@ class Driver:
                      for i in range(p.enabledExtensionCount)}
         allowed = {vk.VK_KHR_SURFACE_EXTENSION_NAME, vk.VK_KHR_XCB_SURFACE_EXTENSION_NAME}
         require(requested <= allowed and len(requested) == p.enabledExtensionCount
+                and all(self.native_extension_admitted(name.encode("ascii"), 0)
+                        for name in requested)
                 and (vk.VK_KHR_XCB_SURFACE_EXTENSION_NAME not in requested
                      or vk.VK_KHR_SURFACE_EXTENSION_NAME in requested),
                 vk.VK_ERROR_EXTENSION_NOT_PRESENT)
@@ -283,8 +341,10 @@ class Driver:
 
     def vkEnumerateInstanceExtensionProperties(self, layer, count, props):
         require(not layer, vk.VK_ERROR_LAYER_NOT_PRESENT)
-        entries = ((vk.VK_KHR_SURFACE_EXTENSION_NAME, vk.VK_KHR_SURFACE_SPEC_VERSION),
-                   (vk.VK_KHR_XCB_SURFACE_EXTENSION_NAME, vk.VK_KHR_XCB_SURFACE_SPEC_VERSION))
+        entries = tuple((name, spec) for name, spec in (
+            (vk.VK_KHR_SURFACE_EXTENSION_NAME, vk.VK_KHR_SURFACE_SPEC_VERSION),
+            (vk.VK_KHR_XCB_SURFACE_EXTENSION_NAME, vk.VK_KHR_XCB_SURFACE_SPEC_VERSION))
+            if self.native_extension_admitted(name.encode("ascii"), 0))
         if not props:
             count[0] = len(entries)
             return
@@ -391,6 +451,8 @@ class Driver:
         lim.maxVertexInputBindings = 1
         lim.maxVertexInputBindingStride = 24
         lim.maxVertexInputAttributeOffset = 12
+        lim.maxVertexOutputComponents = 64
+        lim.maxFragmentInputComponents = 64
         lim.maxFragmentOutputAttachments = lim.maxColorAttachments = 1
         lim.maxPerStageResources = lim.maxPerStageDescriptorUniformBuffers + lim.maxColorAttachments
         lim.maxViewports = lim.maxFramebufferLayers = 1
@@ -424,8 +486,10 @@ class Driver:
         zero(out)
         if fmt == RGBA:
             out.linearTilingFeatures = vk.VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT
+            out.optimalTilingFeatures = vk.VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT
         elif fmt == DEPTH:
             out.linearTilingFeatures = vk.VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT
+            out.optimalTilingFeatures = vk.VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT
         elif fmt == vk.VK_FORMAT_R32G32B32_SFLOAT:
             out.bufferFeatures = vk.VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT
 
@@ -433,7 +497,8 @@ class Driver:
         zero(out)
         allowed = {RGBA: vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
                    DEPTH: vk.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT}.get(fmt, 0)
-        require(allowed and typ == vk.VK_IMAGE_TYPE_2D and tile == vk.VK_IMAGE_TILING_LINEAR
+        require(allowed and typ == vk.VK_IMAGE_TYPE_2D and tile in
+                (vk.VK_IMAGE_TILING_LINEAR, vk.VK_IMAGE_TILING_OPTIMAL)
                 and not flags and not usage & ~allowed, vk.VK_ERROR_FORMAT_NOT_SUPPORTED)
         out.maxExtent.width = out.maxExtent.height = 4096
         out.maxExtent.depth = out.maxMipLevels = out.maxArrayLayers = out.sampleCounts = 1
@@ -444,9 +509,14 @@ class Driver:
 
     def vkEnumerateDeviceExtensionProperties(self, phys, layer, count, props):
         require(not layer and key(phys) in self.objects, vk.VK_ERROR_LAYER_NOT_PRESENT)
+        name = vk.VK_KHR_SWAPCHAIN_EXTENSION_NAME.encode("ascii")
+        admitted = self.native_extension_admitted(name, 1)
         if not props:
-            count[0] = 1
+            count[0] = int(admitted)
             return
+        if not admitted:
+            count[0] = 0
+            return vk.VK_SUCCESS
         if count[0]:
             props[0].extensionName = vk.VK_KHR_SWAPCHAIN_EXTENSION_NAME.encode("ascii")
             props[0].specVersion = vk.VK_KHR_SWAPCHAIN_SPEC_VERSION
@@ -461,17 +531,29 @@ class Driver:
         require(len(extensions) == p.enabledExtensionCount and
                 extensions <= {vk.VK_KHR_SWAPCHAIN_EXTENSION_NAME},
                 vk.VK_ERROR_EXTENSION_NOT_PRESENT)
+        require(all(self.native_extension_admitted(name.encode("ascii"), 1)
+                    for name in extensions), vk.VK_ERROR_EXTENSION_NOT_PRESENT)
         q = p.pQueueCreateInfos[0]
         require(q.queueFamilyIndex == 0 and q.queueCount == 1 and not q.flags)
         if p.pEnabledFeatures:
             require(not any(bytes(ffi.buffer(p.pEnabledFeatures))))
+        device_core = ctypes.c_uint64()
+        require(self.native_device_create(MAX_MEMORY, ctypes.byref(device_core)) == 0,
+                vk.VK_ERROR_OUT_OF_DEVICE_MEMORY)
+        queue_core = ctypes.c_uint64()
+        if self.native_queue_create(device_core.value, ctypes.byref(queue_core)) != 0:
+            self.native_device_destroy(device_core.value)
+            return vk.VK_ERROR_INITIALIZATION_FAILED
         device = self.new("Device", phys, allocated=0, allocations=0, extensions=extensions,
-                          sampler_count=0, sampler_lock=Lock())
-        device.queue = self.new("Queue", device.handle)
+                          sampler_count=0, sampler_lock=Lock(), native_core=device_core.value)
+        device.queue = self.new("Queue", device.handle, native_core=queue_core.value)
         out[0] = device.handle
 
     def vkDestroyDevice(self, dev, alloc):
+        device = self.objects[key(dev)]
+        self.native_queue_destroy(device.queue.native_core)
         self.drop(dev)
+        self.native_device_destroy(device.native_core)
 
     def vkGetDeviceQueue(self, dev, family, index, out):
         require(family == index == 0)
@@ -502,9 +584,13 @@ class Driver:
                 vk.VK_ERROR_INITIALIZATION_FAILED)
         size = int(w)*int(h)*4
         require(2*size <= MAX_MEMORY-device.allocated, vk.VK_ERROR_OUT_OF_DEVICE_MEMORY)
+        native_swap = ctypes.c_uint64()
+        require(self.native_swap_create(device.native_core, w, h,
+                                        ctypes.byref(native_swap)) == 0,
+                vk.VK_ERROR_OUT_OF_DEVICE_MEMORY)
         spec=ImageSpec(w,h,RGBA,size)
         swap=self.new("SwapchainKHR", dev, surface=key(p.surface), images=[], width=w,
-                      height=h, retired=False)
+                      height=h, retired=False, native_core=native_swap.value)
         try:
             for _ in range(2):
                 mem=self.new("DeviceMemory", swap.handle, data=bytearray(size), mapped=False)
@@ -514,6 +600,7 @@ class Driver:
                              layout=vk.VK_IMAGE_LAYOUT_UNDEFINED)
                 swap.images.append(key(img.handle))
         except BaseException:
+            self.native_swap_destroy(native_swap.value)
             self.drop(swap.handle)
             raise
         device.allocated += 2*size
@@ -525,6 +612,7 @@ class Driver:
             return
         obj = self.objects.get(key(handle))
         if obj and obj.kind == "SwapchainKHR" and obj.parent == key(dev):
+            self.native_swap_destroy(obj.native_core)
             surface = self.objects.get(obj.surface)
             if surface and getattr(surface, "active_swapchain", 0) == key(handle):
                 surface.active_swapchain = None
@@ -550,6 +638,7 @@ class Driver:
         require(swap.kind == "SwapchainKHR" and swap.parent == key(dev) and (semaphore or fence))
         _,w,h,_ = self._surface(self.objects[swap.surface].handle)
         if (w,h) != (swap.width,swap.height):
+            self.native_swap_retire(swap.native_core)
             return vk.VK_ERROR_OUT_OF_DATE_KHR
         sem = self.objects[key(semaphore)] if semaphore else None
         f = self.objects[key(fence)] if fence else None
@@ -558,25 +647,22 @@ class Driver:
         deadline = monotonic_ns() + timeout if timeout != 2**64-1 else None
         with self.fences:
             while True:
-                for i,ref in enumerate(swap.images):
-                    img = self.objects[ref]
-                    if not img.acquired:
-                        img.acquired, img.rendered = True, False
-                        img.layout = vk.VK_IMAGE_LAYOUT_UNDEFINED
-                        out[0] = i
-                        if sem: sem.signaled = True
-                        if f: f.signaled = True
-                        self.fences.notify_all()
-                        return vk.VK_SUCCESS
-                if timeout == 0:
-                    return vk.VK_NOT_READY
-                if deadline is not None:
-                    remaining = deadline-monotonic_ns()
-                    if remaining <= 0:
-                        return vk.VK_TIMEOUT
-                    self.fences.wait(remaining/1e9)
-                else:
-                    self.fences.wait()
+                acquired = ctypes.c_uint32()
+                status = self.native_swap_acquire(swap.native_core, ctypes.byref(acquired))
+                if status == 0:
+                    img = self.objects[swap.images[acquired.value]]
+                    img.acquired, img.rendered = True, False
+                    img.layout = vk.VK_IMAGE_LAYOUT_UNDEFINED
+                    out[0] = acquired.value
+                    if sem: sem.signaled = True
+                    if f: f.signaled = True
+                    self.fences.notify_all()
+                    return vk.VK_SUCCESS
+                if status == 3:
+                    return vk.VK_TIMEOUT if deadline is not None else vk.VK_NOT_READY
+                if status == 6:
+                    return vk.VK_ERROR_OUT_OF_DATE_KHR
+                return vk.VK_ERROR_DEVICE_LOST
 
     def vkQueuePresentKHR(self, queue, p):
         q=self.objects[key(queue)]
@@ -591,37 +677,54 @@ class Driver:
         require(all(sem.kind=="Semaphore" and sem.parent==q.parent and sem.signaled for sem in waits))
         surface,w,h,_=self._surface(self.objects[swap.surface].handle)
         if (w,h)!=(swap.width,swap.height):
+            self.native_swap_retire(swap.native_core)
             return vk.VK_ERROR_OUT_OF_DATE_KHR
-        raw=bytes(self.view(img))
-        require(len(raw)==swap.width*swap.height*4)
-        require(all(raw[i]==255 for i in range(3,len(raw),4)))
-        input_buffer=ctypes.create_string_buffer(raw)
-        actual=ctypes.create_string_buffer(len(raw))
-        status=self.xcb_present(surface.connection,surface.window,surface.gc,
-                                input_buffer,len(raw),swap.width,swap.height,
-                                actual,len(raw))
-        if status==3:
-            return vk.VK_ERROR_OUT_OF_DATE_KHR
-        if status:
-            return vk.VK_ERROR_SURFACE_LOST_KHR
-        require(actual.raw == raw, vk.VK_ERROR_DEVICE_LOST)
-        img.acquired = img.rendered = False
-        for sem in waits:
-            sem.signaled = False
-        if p.pResults:
-            p.pResults[0] = vk.VK_SUCCESS
-        if os.getenv("ARE_VK_RECEIPTS"):
-            record={"event":"vkQueuePresentKHR/xcb-native", "driver_sha256":self.binary,
-                    "width":swap.width,"height":swap.height,
-                    "vk_image_sha256":hashlib.sha256(raw).hexdigest(),
-                    "xcb_get_image_sha256":hashlib.sha256(actual.raw).hexdigest()}
-            try:
-                with open(os.environ["ARE_VK_RECEIPTS"],"a",encoding="utf8") as fp:
-                    fp.write(json.dumps(record,sort_keys=True)+"\n")
-            except OSError:
-                pass
-        with self.fences:
-            self.fences.notify_all()
+        sequence = ctypes.c_uint64()
+        require(self.native_begin_present(q.native_core, ctypes.byref(sequence)) == 0,
+                vk.VK_ERROR_DEVICE_LOST)
+        try:
+            raw=bytes(self.view(img))
+            require(len(raw)==swap.width*swap.height*4)
+            require(all(raw[i]==255 for i in range(3,len(raw),4)))
+            depth = bytes(self.view(self.objects[img.depth_ref]))
+            require(len(depth) == swap.width*swap.height*4)
+            status = self.native_swap_store(swap.native_core, index, raw, len(raw),
+                                            depth, len(depth)//4)
+            if status == 6:
+                return vk.VK_ERROR_OUT_OF_DATE_KHR
+            require(status == 0, vk.VK_ERROR_DEVICE_LOST)
+            input_buffer=ctypes.create_string_buffer(raw)
+            actual=ctypes.create_string_buffer(len(raw))
+            status=self.xcb_present(surface.connection,surface.window,surface.gc,
+                                    input_buffer,len(raw),swap.width,swap.height,
+                                    actual,len(raw))
+            if status==3:
+                return vk.VK_ERROR_OUT_OF_DATE_KHR
+            if status:
+                return vk.VK_ERROR_SURFACE_LOST_KHR
+            require(actual.raw == raw, vk.VK_ERROR_DEVICE_LOST)
+            require(self.native_swap_presented(swap.native_core, index) == 0,
+                    vk.VK_ERROR_DEVICE_LOST)
+            img.acquired = img.rendered = False
+            for sem in waits:
+                sem.signaled = False
+            if p.pResults:
+                p.pResults[0] = vk.VK_SUCCESS
+            if os.getenv("ARE_VK_RECEIPTS"):
+                record={"event":"vkQueuePresentKHR/xcb-native", "driver_sha256":self.binary,
+                        "width":swap.width,"height":swap.height,
+                        "vk_image_sha256":hashlib.sha256(raw).hexdigest(),
+                        "xcb_get_image_sha256":hashlib.sha256(actual.raw).hexdigest()}
+                try:
+                    with open(os.environ["ARE_VK_RECEIPTS"],"a",encoding="utf8") as fp:
+                        fp.write(json.dumps(record,sort_keys=True)+"\n")
+                except OSError:
+                    pass
+            with self.fences:
+                self.fences.notify_all()
+        finally:
+            require(self.native_end_present(q.native_core, sequence.value) == 0,
+                    vk.VK_ERROR_DEVICE_LOST)
         return vk.VK_SUCCESS
 
     def vkDeviceWaitIdle(self, dev):
@@ -1147,6 +1250,7 @@ class Driver:
         if getattr(target_image, "swapchain", 0):
             require(target_image.acquired, vk.VK_ERROR_DEVICE_LOST)
             target_image.rendered = True
+            target_image.depth_ref = fb.images[1]
             target_image.layout = self.objects[fb.render_pass].color_final_layout
         if draws and os.getenv("ARE_VK_RECEIPTS"):
             evidence = {"event":"vkQueueSubmit/graphics", "driver_sha256":self.binary,
@@ -1178,16 +1282,23 @@ class Driver:
         require(len({id(s) for s in waits}) == len(waits) and
                 len({id(s) for s in signals}) == len(signals) and
                 not any(a is b for a in waits for b in signals))
-        for c in commands:
-            self.execute(c)
-        with self.fences:
-            for sem in waits:
-                sem.signaled = False
-            for sem in signals:
-                sem.signaled = True
-            if fence:
-                self.objects[key(fence)].signaled = True
-            self.fences.notify_all()
+        sequence = ctypes.c_uint64()
+        require(self.native_begin_submit(q.native_core, ctypes.byref(sequence)) == 0,
+                vk.VK_ERROR_DEVICE_LOST)
+        try:
+            for c in commands:
+                self.execute(c)
+            with self.fences:
+                for sem in waits:
+                    sem.signaled = False
+                for sem in signals:
+                    sem.signaled = True
+                if fence:
+                    self.objects[key(fence)].signaled = True
+                self.fences.notify_all()
+        finally:
+            require(self.native_end_submit(q.native_core, sequence.value) == 0,
+                    vk.VK_ERROR_DEVICE_LOST)
 
 
 def open_driver(path):

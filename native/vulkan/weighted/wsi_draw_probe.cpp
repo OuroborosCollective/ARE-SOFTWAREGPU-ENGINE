@@ -28,8 +28,8 @@ static std::vector<uint32_t> readShader(const std::string& path) {
     return words;
 }
 
-static void run(const std::string& dir, const std::string& output, bool alternate) {
-    constexpr uint32_t width = 32, height = 24;
+static void run(const std::string& dir, const std::string& output, bool alternate,
+                uint32_t width, uint32_t height, bool validation_safe) {
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.apiVersion = VK_API_VERSION_1_0;
     xcb_connection_t* xc = xcb_connect(nullptr, nullptr);
@@ -123,7 +123,7 @@ static void run(const std::string& dir, const std::string& output, bool alternat
     early.swapchainCount=1; early.pSwapchains=&swapchain; early.pImageIndices=&index;
     VkQueue queue{};
     vkGetDeviceQueue(device, 0, 0, &queue);
-    if(present(queue,&early)==VK_SUCCESS)
+    if(!validation_safe && present(queue,&early)==VK_SUCCESS)
         throw std::runtime_error("Present-before-render was accepted");
     auto allocate = [&](VkMemoryRequirements req) {
         VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
@@ -214,7 +214,8 @@ static void run(const std::string& dir, const std::string& output, bool alternat
     vin.vertexAttributeDescriptionCount=2; vin.pVertexAttributeDescriptions=attr;
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     ia.topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    VkViewport vp{0,0,width,height,0,1}; VkRect2D rect{{0,0},{width,height}};
+    VkViewport vp{0,0,static_cast<float>(width),static_cast<float>(height),0,1};
+    VkRect2D rect{{0,0},{width,height}};
     VkPipelineViewportStateCreateInfo vs{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
     vs.viewportCount=vs.scissorCount=1; vs.pViewports=&vp; vs.pScissors=&rect;
     VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
@@ -280,10 +281,11 @@ static void run(const std::string& dir, const std::string& output, bool alternat
     pi2.waitSemaphoreCount=1;pi2.pWaitSemaphores=&drawFinished;
     pi2.swapchainCount=1;pi2.pSwapchains=&swapchain;pi2.pImageIndices=&index;
     CHECK(present(queue,&pi2));
+    CHECK(vkQueueWaitIdle(queue));
     for (int i=0;i<2;++i) {
         VkImageSubresource subresource{i ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,0,0};
         VkSubresourceLayout sublayout{};
-        vkGetImageSubresourceLayout(device,images[i],&subresource,&sublayout);
+        if (i) vkGetImageSubresourceLayout(device,images[i],&subresource,&sublayout);
         std::ofstream file(output + (i ? ".depth" : ".rgba"), std::ios::binary);
         if (i==0) {
             xcb_generic_error_t* readerror=nullptr;
@@ -311,7 +313,7 @@ static void run(const std::string& dir, const std::string& output, bool alternat
         if (!file) throw std::runtime_error("external framebuffer readback failed");
     }
     // Actual client-owned X11 resize, then Vulkan must reject old swapchain.
-    const std::uint32_t resize_value[] = {31};
+    const std::uint32_t resize_value[] = {width - 1};
     auto resize_cookie = xcb_configure_window_checked(xc, window,
         XCB_CONFIG_WINDOW_WIDTH, resize_value);
     auto* resize_error = xcb_request_check(xc, resize_cookie);
@@ -348,8 +350,16 @@ static void run(const std::string& dir, const std::string& output, bool alternat
     xcb_destroy_window(xc,window); xcb_flush(xc); xcb_disconnect(xc);
 }
 int main(int argc, char** argv) {
-    if (argc != 3 && argc != 4) return 2;
-    if (argc == 4 && std::strcmp(argv[3], "rgb-cycle") != 0) return 2;
-    try { run(argv[1],argv[2],argc==4); return 0; }
+    if (argc != 3 && argc != 4 && argc != 5) return 2;
+    bool alternate = false;
+    bool validation_safe = false;
+    uint32_t width = 32, height = 24;
+    for (int i = 3; i < argc; ++i) {
+        if (!std::strcmp(argv[i], "rgb-cycle")) alternate = true;
+        else if (!std::strcmp(argv[i], "16x16")) { width = 16; height = 16; }
+        else if (!std::strcmp(argv[i], "validation-safe")) validation_safe = true;
+        else return 2;
+    }
+    try { run(argv[1],argv[2],alternate,width,height,validation_safe); return 0; }
     catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

@@ -94,9 +94,14 @@ def build(out, registry, include):
     if not (libdir / sysconfig.get_config_var("LDLIBRARY")).exists():
         libdir = Path(sysconfig.get_config_var("LIBDIR"))
     subprocess.run([compiler(), *FLAGS, "-shared", "-fPIC", "-I" + str(include),
+                    "-I" + str(root / "native/vulkan"),
                     "-I" + str(out), "-I" + str(inc), str(root / "native/vulkan/weighted/entry.cpp"),
+                    str(root / "native/vulkan/device.cpp"),
+                    str(root / "native/vulkan/queue.cpp"),
+                    str(root / "native/vulkan/swapchain.cpp"),
+                    str(root / "native/vulkan/wsi_xcb.cpp"),
                     str(root / "native/raster/driver_adapter.cpp"),
-                    str(root / "native/vulkan/weighted/xcb_wsi.cpp"), "-L" + str(libdir),
+                    "-L" + str(libdir),
                     "-Wl,-rpath," + str(libdir), "-lpython" + sysconfig.get_python_version(),
                     "-ldl", "-lxcb", "-o", str(lib)], check=True)
     manifest = out / "are.json"
