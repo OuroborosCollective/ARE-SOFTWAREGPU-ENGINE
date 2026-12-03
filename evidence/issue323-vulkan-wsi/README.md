@@ -32,9 +32,12 @@ Observed results:
 - Resize made the old swapchain stale; `DISPLAY=:65535` was rejected.
 - Khronos Validation Layer was loaded for the replay; no `VUID` message was
   emitted (`validation.stdout`).
-- Wolfram Language independently reproduced the raster sample count:
-  169 candidates, 66 covered, 66 shaded, inverse area `1/144`, normalized
-  barycentric sum exactly 1 (`wolfram-raster-parity.txt`).
+- `wolfram-raster-parity.txt` records a Wolfram Language result for the raster
+  sample counts only: 169 candidates, 66 covered, 66 shaded, inverse area
+  `1/144`, normalized barycentric sum exactly 1. It is a recorded query result
+  without executable input or evaluator version, and it contains no frame
+  bytes or digests. It is therefore NOT the provenance of the frame digests
+  the verifier checks; see "Frame digest provenance" below.
 
 The 32x24 loader baseline receipt is retained as
 `final/loader-32x24-receipt.json`. Frame binaries and generated shared objects
@@ -66,18 +69,57 @@ actually exposed by this driver. With those harness-only changes:
 raised to 1.4 and no unsupported extension was advertised. This evidence is not
 a CTS pass, not Unity certification, and must not close parent #313.
 
-## Concurrency note
+## Review follow-up (after the receipt above)
 
-`native/vulkan/swapchain.cpp` holds its own translation-unit `g_mutex` while
-calling `are_vk_device_core_account`. The latter takes the separate
-`g_mutex` in `native/vulkan/device.cpp`; these are distinct statics, so this
-call chain does not recursively acquire the same mutex. The native test and
-verifier complete without a deadlock. This is an inspection result, not a
-thread-sanitizer proof.
+The files under `final/` and the hashes above belong to commit `061b9be` and
+are kept unchanged as that commit's record. The review of PR #373 led to later
+source changes (native cores, ICD driver, probe, verifier). Their receipt is
+produced by the CI job `ARE Issue 323 native Vulkan XCB WSI` for the PR head
+and archived as a workflow artifact; it is not committed here, and the
+`final/` receipt must not be read as covering the later sources.
+
+### Frame digest provenance
+
+The verifier no longer attributes frame digests to Wolfram. The RGBA digest
+`fd469f0e…10f7` is derived by an independent exact-rational reference
+(`software_gpu/drivers/wsi_reference.py`, half-pixel centres, top-left rule,
+66 covered samples) and checked byte for byte; the test
+`software_gpu/tests/test_vulkan_wsi_reference.py` runs without Vulkan. The
+depth digest `441eba93…15d0` is only a regression pin of the native raster:
+the exact depth is 1/2 at every covered sample, and the native binary
+floating-point interpolation yields `0x1.fffffep-2` (one Float32 ULP below
+1/2) at 4 of the 66 samples. The verifier therefore compares depth
+numerically with a one-ULP tolerance and reports the deviation in the receipt
+(`exact_reference_parity`). An exact evaluation cannot reproduce that depth
+digest byte for byte, and no such claim is made.
+
+### Validation layer activation
+
+The validation gate requires the loader to report the Khronos layer inserted
+into both the instance and the device call chain (`Insert instance layer`,
+`Inserted device layer`, and the layer between `<Loader>` and the driver in
+both callstacks). Discovery text alone no longer passes; the unit test proves
+this against the real loader log in `final/validation.stdout`.
+
+## Concurrency
+
+Every access to the per-device `ResourceQueue` arena (queue rendering and
+swapchain create/store/copy/destroy) runs inside
+`are_vk_device_core_with_arena`, under one per-device arena mutex while the
+device core is kept alive by shared ownership. No raw arena pointer leaves
+`native/vulkan/device.cpp`. Lock order is component mutex, then arena mutex,
+then (for accounting only) the device map mutex; the device component never
+calls back into queue or swapchain. A queue is a live child of its device, so
+a device cannot be destroyed under its queue. `native/vulkan/wsi_core_fault_test.cpp`
+injects allocation failures at every allocation point of swapchain creation,
+queue creation and packed rendering, and runs five threads on one device; the
+verifier executes it plain and under ThreadSanitizer. This checks the
+exercised interleavings; it is not a proof of all interleavings.
 
 ## Hashes
 
-`SHA256SUMS` covers the committed evidence files. Verify with:
+`SHA256SUMS` covers every other committed file in this directory (it cannot
+list itself). Verify with:
 
 ```sh
 cd evidence/issue323-vulkan-wsi && sha256sum -c SHA256SUMS

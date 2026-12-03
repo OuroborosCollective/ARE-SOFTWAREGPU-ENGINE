@@ -47,6 +47,93 @@ SwapchainCore* find_locked(std::uint64_t swap) {
     return it == g_swaps.end() ? nullptr : it->second.get();
 }
 
+// Every arena access below runs through are_vk_device_core_with_arena, i.e.
+// under the per-device arena mutex shared with the queue component.
+struct ImagesRequest {
+    std::uint32_t width, height;
+    ResourceHandle images[kImages];
+};
+
+int create_images_in_arena(void* opaque_arena, void* context) {
+    auto& arena = *static_cast<ResourceQueue*>(opaque_arena);
+    auto& request = *static_cast<ImagesRequest*>(context);
+    for (auto& image : request.images) {
+        const auto status = arena.create_image(request.width, request.height, &image);
+        if (status != ResourceStatus::ok) {
+            for (auto& done : request.images) {
+                if (done) arena.destroy_image(done);
+                done = 0;
+            }
+            return status == ResourceStatus::out_of_budget
+                       ? ARE_VK_CORE_OUT_OF_BUDGET : ARE_VK_CORE_INVALID_ARGUMENT;
+        }
+    }
+    return ARE_VK_CORE_OK;
+}
+
+int destroy_images_in_arena(void* opaque_arena, void* context) {
+    auto& arena = *static_cast<ResourceQueue*>(opaque_arena);
+    auto& request = *static_cast<ImagesRequest*>(context);
+    for (auto& image : request.images) {
+        if (image) arena.destroy_image(image);
+        image = 0;
+    }
+    return ARE_VK_CORE_OK;
+}
+
+struct FrameRequest {
+    ResourceHandle image;
+    const void* rgba_in;
+    const void* depth_in;
+    void* rgba_out;
+    void* depth_out;
+    std::uint64_t rgba_bytes, depth_cells;
+};
+
+int store_frame_in_arena(void* opaque_arena, void* context) {
+    auto& arena = *static_cast<ResourceQueue*>(opaque_arena);
+    const auto& request = *static_cast<const FrameRequest*>(context);
+    ImageSnapshot snapshot;
+    if (arena.snapshot(request.image, &snapshot) != ResourceStatus::ok)
+        return ARE_VK_CORE_OUT_OF_BUDGET;
+    if (snapshot.rgba.size() != request.rgba_bytes ||
+        snapshot.depth.size() != request.depth_cells)
+        return ARE_VK_CORE_INVALID_ARGUMENT;
+    std::memcpy(snapshot.rgba.data(), request.rgba_in, request.rgba_bytes);
+    std::memcpy(snapshot.depth.data(), request.depth_in,
+                request.depth_cells * sizeof(float));
+    // Atomic staged write through the ResourceQueue image lifetime.
+    if (arena.write_image(request.image, snapshot) != ResourceStatus::ok)
+        return ARE_VK_CORE_OUT_OF_BUDGET;
+    return ARE_VK_CORE_OK;
+}
+
+int copy_frame_in_arena(void* opaque_arena, void* context) {
+    auto& arena = *static_cast<ResourceQueue*>(opaque_arena);
+    const auto& request = *static_cast<const FrameRequest*>(context);
+    ImageSnapshot snapshot;
+    if (arena.snapshot(request.image, &snapshot) != ResourceStatus::ok)
+        return ARE_VK_CORE_OUT_OF_BUDGET;
+    if (snapshot.rgba.size() != request.rgba_bytes ||
+        snapshot.depth.size() != request.depth_cells)
+        return ARE_VK_CORE_INVALID_ARGUMENT;
+    std::memcpy(request.rgba_out, snapshot.rgba.data(), request.rgba_bytes);
+    std::memcpy(request.depth_out, snapshot.depth.data(),
+                request.depth_cells * sizeof(float));
+    return ARE_VK_CORE_OK;
+}
+
+// Maps a scoped arena call to a core result; an allocation failure inside the
+// callback (ARE_VK_ARENA_EXCEPTION) is a budget failure, never an exception.
+int in_arena(std::uint64_t device, AreVkArenaFn fn, void* context) {
+    int result = ARE_VK_CORE_UNKNOWN_HANDLE;
+    switch (are_vk_device_core_with_arena(device, fn, context, &result)) {
+        case ARE_VK_ARENA_OK: return result;
+        case ARE_VK_ARENA_EXCEPTION: return ARE_VK_CORE_OUT_OF_BUDGET;
+        default: return ARE_VK_CORE_UNKNOWN_HANDLE;
+    }
+}
+
 }  // namespace
 
 extern "C" int are_vk_swapchain_create(std::uint64_t device_core,
@@ -56,39 +143,40 @@ extern "C" int are_vk_swapchain_create(std::uint64_t device_core,
         std::uint64_t(width) * height > kMaxPixels)
         return ARE_VK_CORE_INVALID_ARGUMENT;
     *out_swap = 0;
-    auto* arena = static_cast<ResourceQueue*>(are_vk_device_core_arena(device_core));
-    if (!arena) return ARE_VK_CORE_UNKNOWN_HANDLE;
     std::lock_guard<std::mutex> guard(g_mutex);
     if (g_next_swap == 0) return ARE_VK_CORE_OUT_OF_BUDGET;
-    try {
-        auto core = std::make_unique<SwapchainCore>();
-        core->device = device_core;
-        core->width = width;
-        core->height = height;
-        for (auto& slot : core->slots) {
-            const auto status = arena->create_image(width, height, &slot.image);
-            if (status != ResourceStatus::ok) {
-                for (auto& done : core->slots)
-                    if (done.image) arena->destroy_image(done.image);
-                return status == ResourceStatus::out_of_budget
-                           ? ARE_VK_CORE_OUT_OF_BUDGET
-                           : ARE_VK_CORE_INVALID_ARGUMENT;
-            }
+    const std::uint64_t bytes =
+        std::uint64_t(width) * height * (4 + sizeof(float)) * kImages;
+    // Reserve the device accounting FIRST: it proves the device exists and
+    // pins it (a device with live objects cannot be destroyed) for the rest
+    // of this call. Every later failure rolls the reservation back.
+    if (are_vk_device_core_account(device_core, std::int64_t(bytes),
+                                   std::int64_t(kImages)) != 0)
+        return ARE_VK_CORE_UNKNOWN_HANDLE;
+    ImagesRequest request{width, height, {}};
+    int status = in_arena(device_core, &create_images_in_arena, &request);
+    if (status == ARE_VK_CORE_OK) {
+        try {
+            auto core = std::make_unique<SwapchainCore>();
+            core->device = device_core;
+            core->width = width;
+            core->height = height;
+            for (std::uint32_t i = 0; i < kImages; ++i)
+                core->slots[i].image = request.images[i];
+            const std::uint64_t handle = g_next_swap;
+            g_swaps.emplace(handle, std::move(core));
+            ++g_next_swap;
+            *out_swap = handle;
+            return ARE_VK_CORE_OK;
+        } catch (...) {
+            // Registration failed after the images exist: release them again.
+            in_arena(device_core, &destroy_images_in_arena, &request);
+            status = ARE_VK_CORE_OUT_OF_BUDGET;
         }
-        const std::uint64_t bytes =
-            std::uint64_t(width) * height * (4 + sizeof(float)) * kImages;
-        if (are_vk_device_core_account(device_core, std::int64_t(bytes),
-                                       std::int64_t(kImages)) != 0) {
-            for (auto& slot : core->slots) arena->destroy_image(slot.image);
-            return ARE_VK_CORE_OUT_OF_BUDGET;
-        }
-        *out_swap = g_next_swap++;
-        g_swaps.emplace(*out_swap, std::move(core));
-        return ARE_VK_CORE_OK;
-    } catch (...) {
-        *out_swap = 0;
-        return ARE_VK_CORE_OUT_OF_BUDGET;
     }
+    are_vk_device_core_account(device_core, -std::int64_t(bytes),
+                               -std::int64_t(kImages));
+    return status;
 }
 
 extern "C" int are_vk_swapchain_destroy(std::uint64_t swap) {
@@ -96,14 +184,12 @@ extern "C" int are_vk_swapchain_destroy(std::uint64_t swap) {
     auto it = g_swaps.find(swap);
     if (it == g_swaps.end()) return ARE_VK_CORE_UNKNOWN_HANDLE;
     SwapchainCore& core = *it->second;
-    auto* arena = static_cast<ResourceQueue*>(
-        are_vk_device_core_arena(core.device));
     const std::uint64_t bytes =
         std::uint64_t(core.width) * core.height * (4 + sizeof(float)) * kImages;
-    if (arena) {
-        for (auto& slot : core.slots)
-            if (slot.image) arena->destroy_image(slot.image);
-    }
+    ImagesRequest request{core.width, core.height, {}};
+    for (std::uint32_t i = 0; i < kImages; ++i)
+        request.images[i] = core.slots[i].image;
+    in_arena(core.device, &destroy_images_in_arena, &request);
     are_vk_device_core_account(core.device, -std::int64_t(bytes),
                               -std::int64_t(kImages));
     g_swaps.erase(it);
@@ -156,19 +242,10 @@ extern "C" int are_vk_swapchain_store(std::uint64_t swap, std::uint32_t index,
     const std::uint64_t pixels = std::uint64_t(core->width) * core->height;
     if (rgba_bytes != pixels * 4 || depth_cells != pixels)
         return ARE_VK_CORE_INVALID_ARGUMENT;
-    auto* arena = static_cast<ResourceQueue*>(
-        are_vk_device_core_arena(core->device));
-    if (!arena) return ARE_VK_CORE_UNKNOWN_HANDLE;
-    ImageSnapshot snapshot;
-    if (arena->snapshot(slot.image, &snapshot) != ResourceStatus::ok)
-        return ARE_VK_CORE_OUT_OF_BUDGET;
-    if (snapshot.rgba.size() != rgba_bytes || snapshot.depth.size() != depth_cells)
-        return ARE_VK_CORE_INVALID_ARGUMENT;
-    std::memcpy(snapshot.rgba.data(), rgba, rgba_bytes);
-    std::memcpy(snapshot.depth.data(), depth, depth_cells * sizeof(float));
-    // Atomic staged write through the ResourceQueue image lifetime.
-    if (arena->write_image(slot.image, snapshot) != ResourceStatus::ok)
-        return ARE_VK_CORE_OUT_OF_BUDGET;
+    FrameRequest request{slot.image, rgba, depth, nullptr, nullptr,
+                         rgba_bytes, depth_cells};
+    const int status = in_arena(core->device, &store_frame_in_arena, &request);
+    if (status != ARE_VK_CORE_OK) return status;
     slot.state = SLOT_RENDERED;
     return ARE_VK_CORE_OK;
 }
@@ -206,15 +283,9 @@ extern "C" int are_vk_swapchain_copy_frame(std::uint64_t swap, std::uint32_t ind
     const std::uint64_t pixels = std::uint64_t(core->width) * core->height;
     if (rgba_bytes != pixels * 4 || depth_cells != pixels)
         return ARE_VK_CORE_INVALID_ARGUMENT;
-    auto* arena = static_cast<ResourceQueue*>(
-        are_vk_device_core_arena(core->device));
-    if (!arena) return ARE_VK_CORE_UNKNOWN_HANDLE;
-    ImageSnapshot snapshot;
-    if (arena->snapshot(core->slots[index].image, &snapshot) != ResourceStatus::ok)
-        return ARE_VK_CORE_OUT_OF_BUDGET;
-    std::memcpy(rgba_out, snapshot.rgba.data(), rgba_bytes);
-    std::memcpy(depth_out, snapshot.depth.data(), depth_cells * sizeof(float));
-    return ARE_VK_CORE_OK;
+    FrameRequest request{core->slots[index].image, nullptr, nullptr,
+                         rgba_out, depth_out, rgba_bytes, depth_cells};
+    return in_arena(core->device, &copy_frame_in_arena, &request);
 }
 
 extern "C" int are_vk_swapchain_extent(std::uint64_t swap, std::uint32_t* width,

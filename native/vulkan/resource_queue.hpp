@@ -198,6 +198,9 @@ public:
         }
         RasterCounters totals{};
         const auto width = image_it->second.width, height = image_it->second.height;
+        // A failed staging allocation is a budget failure, never an exception
+        // escaping the queue; the live image is untouched (nothing committed).
+        try {
         for (const auto& record : records) {
             const auto& source = buffers_.find(record.packed_buffer)->second.bytes;
             std::vector<double> aligned(record.triangle_count*23);
@@ -223,6 +226,9 @@ public:
             totals.candidate_samples += counts[0];
             totals.covered_samples += counts[1];
             totals.shaded_samples += counts[2];
+        }
+        } catch (const std::bad_alloc&) {
+            return ResourceStatus::out_of_budget;
         }
         // No expected allocation: swap owned storage into the live image.
         image_it->second.image.rgba.swap(staged.rgba);

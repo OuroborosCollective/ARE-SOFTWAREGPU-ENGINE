@@ -7,7 +7,10 @@ on:
       - 'native/raster/**'
       - 'native/symbolic/core.hpp'
       - 'software_gpu/drivers/**'
+      - 'software_gpu/graphics/**'
+      - 'software_gpu/research/native_symbolic.py'
       - 'software_gpu/tests/test_vulkan*.py'
+      - 'software_gpu/tests/test_weighted_wsi_registry.py'
       - '.github/workflows/are-vulkan-wsi-xcb.yml'
   push:
     branches: [main]
@@ -16,7 +19,10 @@ on:
       - 'native/raster/**'
       - 'native/symbolic/core.hpp'
       - 'software_gpu/drivers/**'
+      - 'software_gpu/graphics/**'
+      - 'software_gpu/research/native_symbolic.py'
       - 'software_gpu/tests/test_vulkan*.py'
+      - 'software_gpu/tests/test_weighted_wsi_registry.py'
       - '.github/workflows/are-vulkan-wsi-xcb.yml'
   workflow_dispatch:
 permissions:
@@ -47,7 +53,9 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
           export PYTHONPATH="$PWD:$(python -c 'import site; print(site.getsitepackages()[0])')"
-          python -m unittest software_gpu.tests.test_weighted_wsi_registry
+          python -m unittest software_gpu.tests.test_weighted_wsi_registry software_gpu.tests.test_vulkan_wsi_reference
+          # ThreadSanitizer needs a mappable address-space layout on recent kernels.
+          sudo sysctl -w vm.mmap_rnd_bits=28
           python -m software_gpu.drivers.verify_vulkan_wsi evidence-local/issue323 --expected-revision "$EXPECTED_REVISION"
           export ARE_DESCRIPTOR_TEST_ICD="$PWD/evidence-local/issue323/loader-32x24/icd/libare_weighted.so"
           python -m unittest software_gpu.tests.test_vulkan_buffer_contract software_gpu.tests.test_vulkan_descriptor_contract software_gpu.tests.test_vulkan_indexed_buffer_contract software_gpu.tests.test_vulkan_sampler_contract -v
@@ -58,6 +66,9 @@ jobs:
           assert r['real_vulkan_device_queue_submit']
           assert r['independent_xcb_get_image_parity']
           assert r['vulkan_validation_verified']
+          assert all(r['validation_layer_activation'].values()) and len(r['validation_layer_activation']) == 4
+          assert r['exact_reference_parity']['rgba_byte_exact'] and r['exact_reference_parity']['covered_samples'] == 66
+          assert r['allocation_failure_rollback_verified'] and r['thread_sanitizer_arena_stress_clean']
           assert r['frames_16x16']['A']['rgba_sha256']==r['frames_16x16']['replay']['rgba_sha256']
           assert not r['vulkan_cts_verified'] and not r['unity_player_verified']
           print('ARE_ISSUE323_LINUX_XVFB_GATE_PASS', r['receipt_sha256'])

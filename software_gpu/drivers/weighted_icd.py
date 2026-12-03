@@ -592,19 +592,23 @@ class Driver:
                                         ctypes.byref(native_swap)) == 0,
                 vk.VK_ERROR_OUT_OF_DEVICE_MEMORY)
         spec=ImageSpec(w,h,RGBA,size)
-        swap=self.new("SwapchainKHR", dev, surface=key(p.surface), images=[], width=w,
-                      height=h, retired=False, native_core=native_swap.value)
+        swap = None
         try:
+            # Wrapper creation can fail too (object cap): the native swapchain
+            # must be released on EVERY failure after native_swap_create.
+            swap=self.new("SwapchainKHR", dev, surface=key(p.surface), images=[], width=w,
+                          height=h, retired=False, native_core=native_swap.value)
             for _ in range(2):
                 mem=self.new("DeviceMemory", swap.handle, data=bytearray(size), mapped=False)
                 img=self.new("Image", swap.handle, spec=spec, size=size,
                              mem=key(mem.handle), offset=0, swapchain=key(swap.handle),
-                             acquired=False, rendered=False,
+                             acquired=False, rendered=False, depth_snapshot=None,
                              layout=vk.VK_IMAGE_LAYOUT_UNDEFINED)
                 swap.images.append(key(img.handle))
         except BaseException:
             self.native_swap_destroy(native_swap.value)
-            self.drop(swap.handle)
+            if swap is not None:
+                self.drop(swap.handle)
             raise
         device.allocated += 2*size
         surface.active_swapchain = key(swap.handle)
@@ -647,6 +651,9 @@ class Driver:
         f = self.objects[key(fence)] if fence else None
         require((sem is None or (sem.kind=="Semaphore" and sem.parent == key(dev) and not sem.signaled))
                 and (f is None or (f.kind=="Fence" and f.parent == key(dev) and not f.signaled)))
+        timeout = int(timeout)
+        # Vulkan: timeout 0 never blocks (VK_NOT_READY), a finite timeout waits
+        # for a released image and then reports VK_TIMEOUT, UINT64_MAX blocks.
         deadline = monotonic_ns() + timeout if timeout != 2**64-1 else None
         with self.fences:
             while True:
@@ -655,14 +662,28 @@ class Driver:
                 if status == 0:
                     img = self.objects[swap.images[acquired.value]]
                     img.acquired, img.rendered = True, False
+                    img.depth_snapshot = None
                     img.layout = vk.VK_IMAGE_LAYOUT_UNDEFINED
                     out[0] = acquired.value
                     if sem: sem.signaled = True
                     if f: f.signaled = True
                     self.fences.notify_all()
                     return vk.VK_SUCCESS
-                if status == 3:
-                    return vk.VK_TIMEOUT if deadline is not None else vk.VK_NOT_READY
+                if status == 3:  # every image is held by the application
+                    if timeout == 0:
+                        return vk.VK_NOT_READY
+                    if deadline is None:
+                        remaining = 3600 * 10**9
+                    else:
+                        remaining = deadline - monotonic_ns()
+                        if remaining <= 0:
+                            return vk.VK_TIMEOUT
+                    # Present and swapchain destruction notify this condition;
+                    # wait() releases the lock (and the GIL) for other threads.
+                    self.fences.wait(min(remaining / 1e9, 3600))
+                    if self.objects.get(key(handle)) is not swap:
+                        return vk.VK_ERROR_OUT_OF_DATE_KHR
+                    continue
                 if status == 6:
                     return vk.VK_ERROR_OUT_OF_DATE_KHR
                 return vk.VK_ERROR_DEVICE_LOST
@@ -689,8 +710,10 @@ class Driver:
             raw=bytes(self.view(img))
             require(len(raw)==swap.width*swap.height*4)
             require(all(raw[i]==255 for i in range(3,len(raw),4)))
-            depth = bytes(self.view(self.objects[img.depth_ref]))
-            require(len(depth) == swap.width*swap.height*4)
+            # Owned copy captured when the frame was rendered: the application
+            # may legally destroy its depth attachment before presenting.
+            depth = img.depth_snapshot
+            require(depth is not None and len(depth) == swap.width*swap.height*4)
             status = self.native_swap_store(swap.native_core, index, raw, len(raw),
                                             depth, len(depth)//4)
             if status == 6:
@@ -709,6 +732,7 @@ class Driver:
             require(self.native_swap_presented(swap.native_core, index) == 0,
                     vk.VK_ERROR_DEVICE_LOST)
             img.acquired = img.rendered = False
+            img.depth_snapshot = None
             for sem in waits:
                 sem.signaled = False
             if p.pResults:
@@ -1253,7 +1277,7 @@ class Driver:
         if getattr(target_image, "swapchain", 0):
             require(target_image.acquired, vk.VK_ERROR_DEVICE_LOST)
             target_image.rendered = True
-            target_image.depth_ref = fb.images[1]
+            target_image.depth_snapshot = frame.depth_buffer.tobytes()
             target_image.layout = self.objects[fb.render_pass].color_final_layout
         if draws and os.getenv("ARE_VK_RECEIPTS"):
             evidence = {"event":"vkQueueSubmit/graphics", "driver_sha256":self.binary,

@@ -59,8 +59,8 @@ int main(int argc, char** argv) {
     const std::string out = argv[1];
 
     // ---- Extension admission: only actually executable entries are announced.
-    are_vk_device_bind_entries(reinterpret_cast<const void*>(&lookup_full),
-                               reinterpret_cast<const void*>(&lookup_full));
+    are_vk_device_bind_entries(reinterpret_cast<void*>(&lookup_full),
+                               reinterpret_cast<void*>(&lookup_full));
     CHECK(are_vk_device_extension_known("VK_KHR_surface", ARE_VK_ENTRIES_INSTANCE));
     CHECK(are_vk_device_extension_known("VK_KHR_xcb_surface", ARE_VK_ENTRIES_INSTANCE));
     CHECK(are_vk_device_extension_known("VK_KHR_swapchain", ARE_VK_ENTRIES_DEVICE));
@@ -71,17 +71,17 @@ int main(int argc, char** argv) {
     CHECK(!are_vk_device_extension_admitted("VK_KHR_swapchain", ARE_VK_ENTRIES_INSTANCE));
     CHECK(!are_vk_device_extension_admitted("VK_KHR_wayland_surface", ARE_VK_ENTRIES_INSTANCE));
     CHECK(!are_vk_device_extension_admitted(nullptr, ARE_VK_ENTRIES_DEVICE));
-    are_vk_device_bind_entries(reinterpret_cast<const void*>(&lookup_missing_swapchain),
-                               reinterpret_cast<const void*>(&lookup_missing_swapchain));
+    are_vk_device_bind_entries(reinterpret_cast<void*>(&lookup_missing_swapchain),
+                               reinterpret_cast<void*>(&lookup_missing_swapchain));
     // A missing vkQueuePresentKHR entry must un-advertise VK_KHR_swapchain.
     CHECK(!are_vk_device_extension_admitted("VK_KHR_swapchain", ARE_VK_ENTRIES_DEVICE));
     CHECK(are_vk_device_extension_admitted("VK_KHR_surface", ARE_VK_ENTRIES_INSTANCE));
-    are_vk_device_bind_entries(reinterpret_cast<const void*>(&lookup_empty),
-                               reinterpret_cast<const void*>(&lookup_empty));
+    are_vk_device_bind_entries(reinterpret_cast<void*>(&lookup_empty),
+                               reinterpret_cast<void*>(&lookup_empty));
     CHECK(!are_vk_device_extension_admitted("VK_KHR_surface", ARE_VK_ENTRIES_INSTANCE));
     CHECK(!are_vk_device_extension_admitted("VK_KHR_xcb_surface", ARE_VK_ENTRIES_INSTANCE));
-    are_vk_device_bind_entries(reinterpret_cast<const void*>(&lookup_full),
-                               reinterpret_cast<const void*>(&lookup_full));
+    are_vk_device_bind_entries(reinterpret_cast<void*>(&lookup_full),
+                               reinterpret_cast<void*>(&lookup_full));
 
     // ---- Device core: bounded arena with leak-checked accounting.
     std::uint64_t device = 0;
@@ -95,6 +95,11 @@ int main(int argc, char** argv) {
     CHECK(are_vk_queue_core_create(device, &queue) == ARE_VK_CORE_OK);
     std::uint64_t other = 0;
     CHECK(are_vk_queue_core_create(device, &other) == ARE_VK_CORE_QUEUE_ORDER);
+    // The queue is a live device child: the device cannot be destroyed under it.
+    CHECK(are_vk_device_core_live_objects(device) == 1);
+    CHECK(are_vk_device_core_destroy(device) == 2);
+    CHECK(are_vk_queue_core_create(987654321, &other) == ARE_VK_CORE_UNKNOWN_HANDLE);
+    CHECK(other == 0);
     std::uint64_t seq1 = 0, seq2 = 0;
     CHECK(are_vk_queue_begin_submit(queue, &seq1) == ARE_VK_CORE_OK);
     CHECK(are_vk_queue_begin_submit(queue, &seq2) == ARE_VK_CORE_QUEUE_ORDER);
@@ -149,12 +154,27 @@ int main(int argc, char** argv) {
                                      depth_bad.size(), &d0, &d1, &d2)
           == ARE_VK_CORE_INVALID_ARGUMENT);
 
+    // Oversized draws are rejected before any size arithmetic or allocation,
+    // including counts whose byte size would wrap std::size_t.
+    for (const std::uint64_t huge : {std::uint64_t(200001),
+                                     std::numeric_limits<std::uint64_t>::max() / 184 + 2,
+                                     std::numeric_limits<std::uint64_t>::max()}) {
+        CHECK(are_vk_queue_render_packed(queue, 16, 16, tri.data(), huge,
+                                         rgba_bad.data(), rgba_bad.size(),
+                                         depth_bad.data(), depth_bad.size(),
+                                         &d0, &d1, &d2) == ARE_VK_CORE_OUT_OF_BUDGET);
+        CHECK(rgba_bad[0] == 0xAB && depth_bad[0] == -1.0f);
+    }
+    // Rendering leaves no helper resource behind: only the queue child is live.
+    CHECK(are_vk_device_core_live_objects(device) == 1);
+    CHECK(are_vk_device_core_live_bytes(device) == 0);
+
     // ---- Swapchain ownership machine (16x16 valid size).
     std::uint64_t swap = 0;
     CHECK(are_vk_swapchain_create(device, 16, 16, &swap) == ARE_VK_CORE_OK);
     CHECK(are_vk_swapchain_image_count(swap) == 2);
     CHECK(are_vk_swapchain_live_bytes(swap) == 16ull * 16 * (4 + 4) * 2);
-    CHECK(are_vk_device_core_live_objects(device) == 2);
+    CHECK(are_vk_device_core_live_objects(device) == 3);  // queue + two images
     std::uint32_t index = 9;
     CHECK(are_vk_swapchain_acquire(swap, &index) == ARE_VK_CORE_OK);
     CHECK(index == 0);
@@ -199,8 +219,8 @@ int main(int argc, char** argv) {
     CHECK(are_vk_swapchain_copy_frame(swap, 0, copy_rgba.data(), copy_rgba.size(),
                                       copy_depth.data(), copy_depth.size())
           == ARE_VK_CORE_UNKNOWN_HANDLE);
-    // Leak accounting: nothing stays live after the swapchain is destroyed.
-    CHECK(are_vk_device_core_live_objects(device) == 0);
+    // Leak accounting: only the queue child stays live after swapchain destroy.
+    CHECK(are_vk_device_core_live_objects(device) == 1);
     CHECK(are_vk_device_core_live_bytes(device) == 0);
     CHECK(are_vk_device_core_peak_bytes(device) >= 16ull * 16 * 8 * 2);
 
@@ -220,7 +240,7 @@ int main(int argc, char** argv) {
         }
         CHECK(are_vk_swapchain_destroy(round) == ARE_VK_CORE_OK);
     }
-    CHECK(are_vk_device_core_live_objects(device) == 0);
+    CHECK(are_vk_device_core_live_objects(device) == 1);
     CHECK(are_vk_device_core_live_bytes(device) == 0);
 
     // ---- Budget: a tiny device core refuses large swapchains.
@@ -229,6 +249,10 @@ int main(int argc, char** argv) {
     std::uint64_t none = 0;
     CHECK(are_vk_swapchain_create(tiny, 64, 64, &none) == ARE_VK_CORE_OUT_OF_BUDGET);
     CHECK(none == 0);
+    // A refused swapchain rolls its reservation back completely.
+    CHECK(are_vk_device_core_live_objects(tiny) == 0);
+    CHECK(are_vk_device_core_live_bytes(tiny) == 0);
+    CHECK(are_vk_swapchain_create(987654321, 16, 16, &none) == ARE_VK_CORE_UNKNOWN_HANDLE);
     CHECK(are_vk_swapchain_create(tiny, 0, 16, &none) == ARE_VK_CORE_INVALID_ARGUMENT);
     CHECK(are_vk_swapchain_create(tiny, 4097, 16, &none) == ARE_VK_CORE_INVALID_ARGUMENT);
     CHECK(are_vk_device_core_destroy(tiny) == 0);
@@ -242,9 +266,13 @@ int main(int argc, char** argv) {
     CHECK(are_vk_device_core_destroy(leaky_device) == 0);
     CHECK(are_vk_device_core_destroy(leaky_device) == 1);
 
+    CHECK(are_vk_device_core_destroy(device) == 2);  // queue still live
     CHECK(are_vk_queue_core_destroy(queue) == ARE_VK_CORE_OK);
     CHECK(are_vk_queue_core_destroy(queue) == ARE_VK_CORE_UNKNOWN_HANDLE);
+    CHECK(are_vk_device_core_live_objects(device) == 0);
     CHECK(are_vk_device_core_destroy(device) == 0);
+    // A destroyed device never serves the arena again.
+    CHECK(are_vk_queue_core_create(device, &other) == ARE_VK_CORE_UNKNOWN_HANDLE);
 
     // ---- XCB window admission (needs a real display; skipped when absent).
     if (const char* display = std::getenv("DISPLAY")) {

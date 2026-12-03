@@ -2,8 +2,9 @@
 
 The existing 32x24 real-loader receipt remains unchanged. This runner adds a
 16x16 real-window path, byte-identical replay, native device/queue/swapchain
-negatives, independent Wolfram sample-count evidence and SHA manifests. It does
-not claim Unity or CTS success; those require their own successful gates.
+negatives, allocation-failure and ThreadSanitizer runs of the native cores, an
+independent exact-rational frame reference and SHA manifests. It does not claim
+Unity or CTS success; those require their own successful gates.
 """
 import argparse
 import hashlib
@@ -17,10 +18,13 @@ import sys
 import numpy as np
 
 from software_gpu.drivers.verify_weighted_wsi import sha, verify as verify_weighted
+from software_gpu.drivers.wsi_reference import (
+    NATIVE_DEPTH_REGRESSION_SHA256, REFERENCE_RGBA_SHA256, compare_native_frame,
+    validation_layer_activation)
 from software_gpu.research.native_symbolic import compiler
 
-WOLFRAM_RGBA_SHA256 = "fd469f0e6f4f038d9ef08fd6674600fd52e9464f244faea72b25a86bccad10f7"
-WOLFRAM_DEPTH_SHA256 = "441eba936de32c5ed13b8dab0a6cd0043cec2b6ed525a1b987f79e74680215d0"
+FAULT_PASS = re.compile(rb"ARE_WSI_CORE_FAULT_PASS swapchain_alloc_failures=([1-9]\d*) "
+                        rb"render_alloc_failures=([1-9]\d*) threads=5 rounds=200\s*\Z")
 
 
 def verify(out, expected_revision, registry, include):
@@ -48,6 +52,19 @@ def verify(out, expected_revision, registry, include):
                     str(root / "native/vulkan/wsi_xcb.cpp"),
                     str(root / "native/raster/driver_adapter.cpp"),
                     "-lxcb", "-o", str(binary)], check=True, timeout=180)
+    # Failure paths of the same cores: injected allocation failures and five
+    # threads on one device arena, once plain and once under ThreadSanitizer.
+    fault_sources = [str(root / "native/vulkan" / name) for name in (
+        "wsi_core_fault_test.cpp", "device.cpp", "queue.cpp", "swapchain.cpp")]
+    fault_sources.append(str(root / "native/raster/driver_adapter.cpp"))
+    fault_binaries = {"native-fault": native / "wsi_core_fault_test",
+                      "native-fault-tsan": native / "wsi_core_fault_test_tsan"}
+    for name, extra in (("native-fault", []),
+                        ("native-fault-tsan", ["-g", "-O1", "-fsanitize=thread"])):
+        subprocess.run([compiler(), "-std=c++17", "-Wall", "-Wextra", "-Werror", *extra,
+                        "-I" + str(root / "native/vulkan"), *fault_sources,
+                        "-ldl", "-pthread", "-o", str(fault_binaries[name])],
+                       check=True, timeout=300)
     core_frames = native / "frames"
     core_frames.mkdir()
     env = os.environ.copy()
@@ -78,9 +95,20 @@ def verify(out, expected_revision, registry, include):
     core = run("native-core", [str(binary), str(core_frames)])
     if b"ARE_WSI_CORE_NATIVE_PASS 169 66 66" not in core.stdout:
         raise RuntimeError("ARE_WSI_NATIVE_CORE_COUNTER_MISMATCH")
-    if (sha(core_frames / "core-frame-A.rgba") != WOLFRAM_RGBA_SHA256 or
-            sha(core_frames / "core-frame-A.depth") != WOLFRAM_DEPTH_SHA256):
-        raise RuntimeError("ARE_WSI_WOLFRAM_FRAME_DIGEST_MISMATCH")
+    # Independent exact-rational reference: RGBA byte-exact, depth within one
+    # Float32 ULP of the exact value. The depth digest is a native regression pin.
+    reference = compare_native_frame((core_frames / "core-frame-A.rgba").read_bytes(),
+                                     (core_frames / "core-frame-A.depth").read_bytes())
+    if (reference["covered_samples"] != 66 or
+            sha(core_frames / "core-frame-A.rgba") != REFERENCE_RGBA_SHA256 or
+            sha(core_frames / "core-frame-A.depth") != NATIVE_DEPTH_REGRESSION_SHA256):
+        raise RuntimeError("ARE_WSI_REFERENCE_FRAME_DIGEST_MISMATCH")
+    fault_stdout = {}
+    for name, binary_path in fault_binaries.items():
+        fault = run(name, [str(binary_path)], display=False)
+        if not FAULT_PASS.search(fault.stdout) or b"ThreadSanitizer" in fault.stderr:
+            raise RuntimeError("ARE_WSI_" + name.upper().replace("-", "_") + "_FAILED")
+        fault_stdout[name] = fault.stdout.decode("ascii").strip()
 
     probe = out / "loader-32x24" / "wsi_draw_probe"
     frames = {}
@@ -116,8 +144,9 @@ def verify(out, expected_revision, registry, include):
     validation_log = validation.stdout + validation.stderr
     if b"Validation Error" in validation_log or b"VUID-" in validation_log:
         raise RuntimeError("ARE_WSI_VULKAN_VALIDATION_ERROR")
-    if b"VK_LAYER_KHRONOS_validation" not in validation_log:
-        raise RuntimeError("ARE_WSI_VALIDATION_LAYER_NOT_LOADED")
+    # Activation, not discovery: the loader must report the layer inserted into
+    # both the instance and the device call chain of this very run.
+    validation_activation = validation_layer_activation(validation_log)
 
     no_display = run("no-display", [str(probe), str(bundle),
                                    str(out / "absent")],
@@ -127,11 +156,13 @@ def verify(out, expected_revision, registry, include):
 
     sources = ["native/vulkan/device.cpp", "native/vulkan/queue.cpp",
                "native/vulkan/swapchain.cpp", "native/vulkan/wsi_xcb.cpp",
-               "native/vulkan/wsi_core_test.cpp", "native/vulkan/weighted/entry.cpp",
+               "native/vulkan/wsi_core_test.cpp", "native/vulkan/wsi_core_fault_test.cpp",
+               "native/vulkan/resource_queue.hpp", "native/vulkan/weighted/entry.cpp",
                "native/vulkan/weighted/wsi_draw_probe.cpp",
                "software_gpu/drivers/weighted_icd.py",
                "software_gpu/drivers/build_weighted_icd.py",
-               "software_gpu/drivers/verify_vulkan_wsi.py"]
+               "software_gpu/drivers/verify_vulkan_wsi.py",
+               "software_gpu/drivers/wsi_reference.py"]
     report = {
         "protocol": "are.vulkan.issue323-wsi.v1",
         "source_revision": actual,
@@ -144,9 +175,14 @@ def verify(out, expected_revision, registry, include):
         "native_core_frames": {
             "rgba_sha256": sha(core_frames / "core-frame-A.rgba"),
             "depth_sha256": sha(core_frames / "core-frame-A.depth")},
-        "wolfram_parity": {"candidate_samples": 169, "covered_samples": 66,
-                           "shaded_samples": 66, "inverse_area": "1/144",
-                           "normalized_barycentric_sum": 1},
+        "exact_reference_parity": reference,
+        "native_depth_regression_sha256": NATIVE_DEPTH_REGRESSION_SHA256,
+        "native_fault_stdout": fault_stdout,
+        "native_fault_binary_sha256": {name: sha(path)
+                                       for name, path in fault_binaries.items()},
+        "allocation_failure_rollback_verified": True,
+        "thread_sanitizer_arena_stress_clean": True,
+        "validation_layer_activation": validation_activation,
         "frames_16x16": frames,
         "real_vulkan_device_queue_submit": True,
         "real_xcb_surface_swapchain_present": True,

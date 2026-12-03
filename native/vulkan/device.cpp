@@ -27,6 +27,9 @@ using LookupFn = void* (*)(const char*);
 struct DeviceCore {
     explicit DeviceCore(std::uint64_t budget) : arena(budget), budget(budget) {}
     ResourceQueue arena;
+    // The single synchronization boundary for every arena access. Taken only
+    // by are_vk_device_core_with_arena, never while g_mutex is held.
+    std::mutex arena_mutex;
     std::uint64_t budget;
     std::uint64_t live_bytes = 0;
     std::uint64_t live_objects = 0;
@@ -35,7 +38,8 @@ struct DeviceCore {
 
 std::mutex g_mutex;
 std::uint64_t g_next_core = 1;
-std::unordered_map<std::uint64_t, std::unique_ptr<DeviceCore>> g_cores;
+// shared_ptr: an arena user keeps its core alive across a concurrent destroy.
+std::unordered_map<std::uint64_t, std::shared_ptr<DeviceCore>> g_cores;
 
 struct Entry {
     const char* extension;
@@ -93,8 +97,8 @@ bool executable_in_are_image(void* fn) {
 
 }  // namespace
 
-extern "C" void are_vk_device_bind_entries(const void* instance_lookup,
-                                           const void* device_lookup) {
+extern "C" void are_vk_device_bind_entries(void* instance_lookup,
+                                           void* device_lookup) {
     std::lock_guard<std::mutex> guard(g_mutex);
     g_instance_lookup = reinterpret_cast<LookupFn>(instance_lookup);
     g_device_lookup = reinterpret_cast<LookupFn>(device_lookup);
@@ -133,7 +137,7 @@ extern "C" int are_vk_device_core_create(std::uint64_t budget_bytes,
     std::lock_guard<std::mutex> guard(g_mutex);
     if (g_next_core == 0) return 1;
     try {
-        auto core = std::make_unique<DeviceCore>(budget_bytes);
+        auto core = std::make_shared<DeviceCore>(budget_bytes);
         *out_core = g_next_core++;
         g_cores.emplace(*out_core, std::move(core));
         return 0;
@@ -192,8 +196,25 @@ extern "C" int are_vk_device_core_account(std::uint64_t core, std::int64_t bytes
     return 0;
 }
 
-extern "C" void* are_vk_device_core_arena(std::uint64_t core) {
-    std::lock_guard<std::mutex> guard(g_mutex);
-    auto it = g_cores.find(core);
-    return it == g_cores.end() ? nullptr : &it->second->arena;
+extern "C" int are_vk_device_core_with_arena(std::uint64_t core,
+                                             AreVkArenaFn fn, void* context,
+                                             int* out_result) {
+    if (!fn || !out_result) return ARE_VK_ARENA_UNKNOWN_DEVICE;
+    std::shared_ptr<DeviceCore> state;
+    {
+        std::lock_guard<std::mutex> guard(g_mutex);
+        auto it = g_cores.find(core);
+        if (it == g_cores.end()) return ARE_VK_ARENA_UNKNOWN_DEVICE;
+        state = it->second;
+    }
+    // g_mutex is released first, so the lock order is always
+    // caller mutex -> arena_mutex -> (accounting) g_mutex, never the reverse.
+    std::lock_guard<std::mutex> arena_guard(state->arena_mutex);
+    try {
+        *out_result = fn(&state->arena, context);
+        return ARE_VK_ARENA_OK;
+    } catch (...) {
+        // No exception may cross the C ABI; the callback owns its rollback.
+        return ARE_VK_ARENA_EXCEPTION;
+    }
 }

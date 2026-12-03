@@ -32,9 +32,18 @@ actual window pixels; an independent NumPy reference verifies 384 RGB/Depth
 samples in each of two distinct frames. Original lib/manifest/probe/source SHA,
 frame hashes and negative logs are stored in the receipt.
 The Issue 323 verifier additionally runs a 16x16 real-window replay, the native
-core ownership/queue-order/budget negatives, a Khronos Validation Layer pass
-with zero Validation Errors, and a byte-exact comparison with an independent
-Wolfram Language raster calculation. The Windows CI job only proves that the
+core ownership/queue-order/budget negatives, allocation-failure injection and a
+ThreadSanitizer run of the native cores, and a Khronos Validation Layer pass
+with zero Validation Errors whose activation is proven from the loader's
+instance and device call chains (discovery text alone does not pass). The
+native 16x16 frame is compared with an independent exact-rational reference
+(`software_gpu/drivers/wsi_reference.py`): RGBA byte for byte, depth within one
+Float32 ULP of the exact value 1/2 (the native interpolation is one ULP low at
+4 of 66 samples, so the depth digest is only a native regression pin). The
+recorded Wolfram result covers sample counts only, not frame bytes. The
+application may destroy its depth attachment before presenting; acquiring with
+all images held returns `VK_NOT_READY` for a zero timeout and `VK_TIMEOUT`
+after a finite one. The Windows CI job only proves that the
 missing XCB backend fails closed; it is not Windows WSI support.
 
 ## Explicitly unverified

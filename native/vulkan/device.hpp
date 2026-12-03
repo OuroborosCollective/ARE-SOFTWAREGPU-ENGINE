@@ -18,7 +18,7 @@ enum AreVkEntryTable : int {
 // Bind the ICD dispatch lookup functions (as opaque function pointers taking a
 // command name and returning PFN_vkVoidFunction). Entries are only admitted
 // when they resolve to executable code inside the ARE-owned library image.
-void are_vk_device_bind_entries(const void* instance_lookup, const void* device_lookup);
+void are_vk_device_bind_entries(void* instance_lookup, void* device_lookup);
 
 // 1 only when EVERY entry required by the named extension resolves to an
 // executable function in the bound ARE ICD image for the given table.
@@ -42,7 +42,20 @@ std::uint64_t are_vk_device_core_peak_bytes(std::uint64_t core);
 int are_vk_device_core_account(std::uint64_t core, std::int64_t bytes,
                                std::int64_t objects);
 
-// Escape hatch to the device-owned ResourceQueue arena (opaque handle).
-void* are_vk_device_core_arena(std::uint64_t core);
+// Scoped, exclusive access to the device-owned ResourceQueue arena. The arena
+// is single-threaded by contract, so EVERY access (queue rendering, swapchain
+// create/store/copy/destroy) runs inside this call: `fn(arena, context)`
+// executes under the per-device arena mutex while the core is kept alive, so
+// neither a concurrent arena mutation nor a concurrent device destroy can
+// interleave. No raw arena pointer ever leaves the device component.
+// `fn` must not call back into are_vk_device_core_with_arena.
+enum AreVkArenaAccess : int {
+    ARE_VK_ARENA_OK = 0,              // fn ran; *out_result holds its return value
+    ARE_VK_ARENA_UNKNOWN_DEVICE = 1,  // unknown/destroyed core or null argument
+    ARE_VK_ARENA_EXCEPTION = 2,       // fn threw (e.g. std::bad_alloc); nothing leaked out
+};
+typedef int (*AreVkArenaFn)(void* arena, void* context);
+int are_vk_device_core_with_arena(std::uint64_t core, AreVkArenaFn fn,
+                                  void* context, int* out_result);
 
 }  // extern "C"
