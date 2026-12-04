@@ -61,11 +61,14 @@ PREFIX_HINTS = {
 }
 PREPROCESSOR_DIRECTIVES = frozenset((
     "define", "elif", "else", "endif", "error", "if", "ifdef", "ifndef",
-    "include", "line", "pragma", "undef",
+    "include", "line", "pragma", "undef", "warning",
 ))
 DIRECTIVE = re.compile(r"^[^\S\r\n]*#[^\S\r\n]*([A-Za-z_][A-Za-z0-9_]*)\b")
 FUNCTION_SYNTAX = re.compile(
-    r"\b(?:(?:float|half|double|int|uint|bool)(?:[1-4](?:x[1-4])?)?|void)"
+    # Identifier return types may name structs; statement keywords cannot.
+    # This still identifies syntax candidates without resolving any type.
+    r"\b(?!(?:return|else|if|for|while|do|switch|case|default|break|continue|discard)\b)"
+    r"[A-Za-z_][A-Za-z0-9_]*"
     r"\s+[A-Za-z_][A-Za-z0-9_]*\s*\([^(){};]*\)"
     r"\s*(?::\s*[A-Za-z_][A-Za-z0-9_]*\s*)?(?:\{|;)")
 
@@ -197,6 +200,10 @@ def _lex_line(text: str, in_block: bool, prefix: str) -> tuple[str, str, bool, s
             if token:
                 prefix = "operand" if token.group() == "include" else "other"
                 index += len(token.group())
+                if token.group() in ("error", "warning"):
+                    # DXC reads user diagnostics as raw text to the end of
+                    # this spliced line, including unmatched quotes/comments.
+                    break
                 continue
             prefix = "other"
         elif prefix == "operand" and not char.isspace():

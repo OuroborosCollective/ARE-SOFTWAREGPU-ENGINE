@@ -34,6 +34,16 @@ Version 2 distinguishes comments, string literals and source tokens. A commented
 
 The source gate accepts recognized preprocessor directives or HLSL function syntax, so a function-based source no longer needs an unrelated `#` line merely to be inspected. This remains a lexical recognition gate. It does not establish that the source is syntactically complete or accepted by an HLSL compiler.
 
+Function candidates include identifier return types such as a user-defined
+structure. Control-flow keywords do not become return types merely because
+they precede a function call or an `if` statement. The operands of `#error`
+and DXC's `#warning` are raw diagnostic text through the logical line end;
+apostrophes, unmatched quotes and comment-like text there neither create
+dependencies nor consume the next directive. Ordinary code and other
+directives retain their literal/comment validation. Recognizing a diagnostic
+directive does not evaluate whether it is active or whether compilation would
+succeed.
+
 A regression checks that a function-shaped prefix followed by 200,000 spaces
 and a non-function token terminates within a five-second CLI deadline. This
 guards a reproduced regex-backtracking defect; it is not a throughput or
@@ -122,19 +132,23 @@ an artifact. This proves offline recognition of a pinned published source;
 Unreal compilation, package import, material extraction and rendering remain
 separate, unperformed checks. No FPS or throughput improvement is claimed.
 
-Local verification on 4 December 2026 passed 38 focused probe, original-source
+Local verification on 4 December 2026 passed 42 focused probe, original-source
 and existing material tests. The four-process CLI evidence produced identical
 reference receipts with SHA-256
 `d3047d0e71afcebd8932bde9fb89948b8207512ef5b15b284fed960d63f671bf`.
 The probe source was bound to SHA-256
-`6bf341012973637a0c7ec453360995c08242e01706d2cfbbdf0327205b99b6bc`.
+`09bef3719ce7f54491b1dca3331dc844b4819e97421e85659e287fe4a9ac48c9`.
 The baseline failures were reproduced against `b3d4e91`; the previously
-existing 14 probe tests remained successful on that baseline. Head CI and
+existing 14 probe tests remained successful on that baseline. Additional
+RED/GREEN runs against `4a3ff93` reproduced structure-return and raw-diagnostic
+failures while ordinary-literal and control-flow controls stayed successful. Head CI and
 the independent VPS run remain separately recorded evidence.
 
 ## Primary interface references
 
 - [Microsoft: HLSL directives, whitespace and line continuation](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-appendix-preprocessor)
+- [Microsoft: function syntax and structure return types](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-function-syntax)
+- [Microsoft DXC: raw diagnostic directives, pinned source](https://github.com/microsoft/DirectXShaderCompiler/blob/4488d1caffcd10dc9400378a2552317b00122632/tools/clang/lib/Lex/PPDirectives.cpp)
 - [Epic: USF/USH sources and relative/virtual include paths](https://dev.epicgames.com/documentation/unreal-engine/overview-of-shaders-in-plugins-unreal-engine?lang=en-US)
 - [Epic: package summary and package tag](https://dev.epicgames.com/documentation/unreal-engine/API/Runtime/CoreUObject/FPackageFileSummary?application_version=5.8)
 - [Epic: recommended asset-name prefixes](https://dev.epicgames.com/documentation/unreal-engine/recommended-asset-naming-conventions-in-unreal-engine-projects)

@@ -433,6 +433,83 @@ class UnrealShaderLexicalProbeTest(unittest.TestCase):
         self.assertEqual(source["include_count"], 0)
         self.assert_source_contract(source)
 
+    def test_struct_return_function_is_syntax_evidence_without_directives(self):
+        contents = (b"struct Result { float4 position : SV_Position; };\n"
+                    b"Result Main(float4 p : POSITION)\n"
+                    b"{ Result r; r.position = p; return r; }\n")
+        path = self.write("Shaders/StructReturn.usf", contents)
+        result = self.cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = json.loads(self.output.read_bytes())
+        self.assert_offline_only(receipt)
+        source = receipt["shaders"][0]["source"]
+        self.assert_source_contract(source)
+        self.assertEqual(source["markers"], {
+            "hlsl_entrypoint": True, "preprocessor": False, "ue_shader_include": False,
+        })
+        self.assertEqual(source["include_count"], 0)
+        self.assertEqual(path.read_bytes(), contents)
+
+    def test_diagnostic_text_is_raw_and_cannot_consume_the_following_directive(self):
+        messages = [
+            b"This platform doesn't support this shader",
+            b'Unmatched " and float4 FakePS() { return 1; }',
+            b'/* #include "/Engine/NotActuallyIncluded.ush"',
+        ]
+        for directive in (b"error", b"warning"):
+            for message in messages:
+                with self.subTest(directive=directive, message=message):
+                    contents = (b"#if 0\n#" + directive + b" " + message
+                                + b'\n#endif\n#include "Visible.ush"\n')
+                    path = self.write("Shaders/Diagnostic.ush", contents)
+                    result = self.cli()
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    receipt = json.loads(self.output.read_bytes())
+                    self.assert_offline_only(receipt)
+                    source = receipt["shaders"][0]["source"]
+                    self.assert_source_contract(source)
+                    self.assertEqual(source["markers"], {
+                        "hlsl_entrypoint": False, "preprocessor": True,
+                        "ue_shader_include": False,
+                    })
+                    self.assertEqual([(item["line"], item["kind"], item["path"])
+                                      for item in source["includes"]],
+                                     [(4, "quoted", "Visible.ush")])
+                    self.assertEqual(source["lines"], 4)
+                    self.assertEqual(path.read_bytes(), contents)
+
+    def test_warning_alone_is_a_preprocessor_marker_without_compilation(self):
+        contents = b"#warning This shader needs a supported platform\n"
+        self.write("Shaders/Warning.ush", contents)
+        result = self.cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = json.loads(self.output.read_bytes())
+        self.assert_offline_only(receipt)
+        source = receipt["shaders"][0]["source"]
+        self.assert_source_contract(source)
+        self.assertEqual(source["markers"], {
+            "hlsl_entrypoint": False, "preprocessor": True, "ue_shader_include": False,
+        })
+        self.assertEqual(source["include_count"], 0)
+
+    def test_diagnostic_exception_does_not_relax_ordinary_literal_validation(self):
+        invalid_sources = [
+            b'#define KEEP 1\nconst char* text = "unterminated;\n',
+            b"#define KEEP 1\nint code = 'unterminated;\n",
+            b'#include "Local.ush\n',
+            b"#warning_extra This doesn't belong to warning\n#define KEEP 1\n",
+            b"#error_extra This doesn't belong to error\n#define KEEP 1\n",
+        ]
+        for contents in invalid_sources:
+            with self.subTest(contents=contents):
+                path = self.write("Shaders/BadLiteral.ush", contents)
+                result = self.cli()
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("UNREAL_PREFLIGHT_REJECTED:UNREAL_SHADER_SOURCE_LEXICAL",
+                              result.stderr)
+                self.assertFalse(self.output.exists())
+                self.assertEqual(path.read_bytes(), contents)
+
     def test_long_incomplete_function_terminates_within_cli_deadline(self):
         # A termination guard, not a microbenchmark or throughput claim.
         contents = b"#define KEEP 1\nfloat4 Main()" + b" " * 200000 + b"x\n"
@@ -446,12 +523,23 @@ class UnrealShaderLexicalProbeTest(unittest.TestCase):
         self.assertIs(source["markers"]["preprocessor"], True)
         self.assertEqual(source_file.read_bytes(), contents)
 
-    def test_macro_replacement_cannot_claim_function_declaration(self):
-        self.write("Shaders/Macro.ush",
-                   b"#define MAKE_FN float4 FakePS(float2 uv) { return 1; }\n")
-        source = inspect_directory(self.root)["shaders"][0]["source"]
-        self.assertIs(source["markers"]["preprocessor"], True)
-        self.assertIs(source["markers"]["hlsl_entrypoint"], False)
+    def test_macro_replacement_or_control_flow_cannot_claim_function_declaration(self):
+        sources = [
+            b"#define MAKE_FN float4 FakePS(float2 uv) { return 1; }\n",
+            b"#define READY 1\nreturn Main();\n",
+            b"#define READY 1\nelse if (flag) { }\n",
+        ]
+        for contents in sources:
+            with self.subTest(contents=contents):
+                path = self.write("Shaders/Macro.ush", contents)
+                result = self.cli()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                receipt = json.loads(self.output.read_bytes())
+                self.assert_offline_only(receipt)
+                source = receipt["shaders"][0]["source"]
+                self.assertIs(source["markers"]["preprocessor"], True)
+                self.assertIs(source["markers"]["hlsl_entrypoint"], False)
+                self.assertEqual(path.read_bytes(), contents)
 
     def test_conventional_prefix_hints_are_explicitly_filename_heuristics(self):
         expected = {
