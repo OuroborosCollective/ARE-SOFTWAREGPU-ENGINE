@@ -88,9 +88,15 @@ jobs:
           assert tile['protocol'] == 'are.tile-worker-matrix.v1'
           assert tile['cross_configuration_rgba_depth_parity'] and len(tile['results']) == 48
           assert tile['performance_sample_count_sufficient'] and not tile['automatic_activation']
+          expected_cells = {(scene, workers, size) for scene in tile_module.SCENES
+                            for workers in (1, 2, 4, 8) for size in (8, 16, 32, 64)}
+          assert {(row['scene'], row['workers'], row['tile_size'])
+                  for row in tile['results']} == expected_cells
+          expected_modes = {mode[0] for mode in tile_module.surface.mode_table(True)}
           hashes = {}
           for row in tile['results']:
               assert row['byte_identical'] and row['repeats'] == 15 and len(row['samples_ms']) == 8
+              assert row['pixels'] == 64 and set(row['samples_ms']) == expected_modes
               for values in row['samples_ms'].values():
                   assert len(values) == 15 and all(math.isfinite(x) and x > 0 for x in values)
               digest = (row['image_sha256'], row['color_sha256'], row['depth_sha256'])
@@ -98,6 +104,9 @@ jobs:
           assert asset['protocol'] == 'are.asset-pipeline-benchmark.v1'
           assert asset['input']['asset_class'] == 'generated_glb_fixture'
           assert asset['input']['triangles'] == 28800 and len(asset['samples']) == 15
+          assert asset['config'] == dict(pixels=64, workers=4, tile_size=32, sample_time=0.,
+                                         clip_index=None, render_profile='diagnostic', policy='combined',
+                                         grid_segments=120)
           assert asset['full_buffer_replay_parity'] and asset['native_serial_baseline_candidate_parity']
           assert not asset['single_frame_end_to_end_latency'] and not asset['hardware_gpu_submitted']
           for row in asset['samples']:
