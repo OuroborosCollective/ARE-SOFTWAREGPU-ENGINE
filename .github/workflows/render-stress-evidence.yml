@@ -1,0 +1,145 @@
+name: CPU render and asset stress evidence
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'software_gpu/**'
+      - 'native/symbolic/**'
+      - 'tools/compare_surface_plan_receipts.py'
+      - '.github/workflows/render-stress-evidence.yml'
+      - 'Memory.md'
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  render-stress:
+    name: Source-bound CPU draw and GLB pipeline replay
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      NUMEXPR_NUM_THREADS: '1'
+      ARE_LEARNING_DB: 'off'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Install CPU dependencies
+        run: python -m pip install --disable-pip-version-check 'numpy>=1.20,<3' 'Pillow>=9'
+      - name: Measure all tile and worker configurations with complete buffer parity
+        run: >-
+          python -m software_gpu.benchmarks.benchmark_tile_workers
+          --output "${{ runner.temp }}/render-stress/tiles.json"
+          --pixels 64 --workers 1 2 4 8 --tile-sizes 8 16 32 64
+          --repeats 15 --max-seconds 600
+      - name: Replay the generated 28800-triangle GLB through the native pipeline
+        run: >-
+          python -m software_gpu.benchmarks.benchmark_asset_pipeline
+          --generated-fixture --grid-segments 120
+          --output "${{ runner.temp }}/render-stress/asset.json"
+          --pixels 64 --workers 4 --tile-size 32 --repeats 15 --max-seconds 600
+      - name: Measure separate GEMM and complete sphere draws
+        env:
+          ARE_SOFTWAREGPU_OUTPUT_DIR: ${{ runner.temp }}/render-stress
+        run: python -m software_gpu.benchmarks.load_stress_benchmark
+      - name: Independently read source objects and validate measurement receipts
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          REPORT_DIRECTORY: ${{ runner.temp }}/render-stress
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          import math
+          import os
+          from pathlib import Path
+          import subprocess
+
+          from software_gpu.benchmarks import benchmark_asset_pipeline as asset_module
+          from software_gpu.benchmarks import benchmark_tile_workers as tile_module
+          from software_gpu.benchmarks import load_stress_benchmark as load_module
+
+          root = Path(os.environ['REPORT_DIRECTORY'])
+          expected = os.environ['EXPECTED_HEAD']
+          assert subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip() == expected
+          assert not subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=no'])
+          tile = json.loads((root / 'tiles.json').read_text())
+          asset = json.loads((root / 'asset.json').read_text())
+          load = json.loads((root / 'benchmark_load_curve_report.json').read_text())
+          expected_paths = [set(tile_module.SOURCE_PATHS), set(asset_module._source_hashes(True)),
+                            set(load_module.SOURCE_PATHS)]
+          for report, paths in zip((tile, asset, load), expected_paths):
+              assert report['checkout'] == {'head': expected, 'tracked_sources_clean': True}
+              assert set(report['source_paths_sha256']) == paths
+              for path, digest in report['source_paths_sha256'].items():
+                  blob = subprocess.check_output(['git', '--no-replace-objects', 'show', expected + ':' + path])
+                  assert hashlib.sha256(blob).hexdigest() == digest, path
+                  assert hashlib.sha256(Path(path).read_bytes()).hexdigest() == digest, path
+          assert tile['protocol'] == 'are.tile-worker-matrix.v1'
+          assert tile['cross_configuration_rgba_depth_parity'] and len(tile['results']) == 48
+          assert tile['performance_sample_count_sufficient'] and not tile['automatic_activation']
+          expected_cells = {(scene, workers, size) for scene in tile_module.SCENES
+                            for workers in (1, 2, 4, 8) for size in (8, 16, 32, 64)}
+          assert {(row['scene'], row['workers'], row['tile_size'])
+                  for row in tile['results']} == expected_cells
+          expected_modes = {mode[0] for mode in tile_module.surface.mode_table(True)}
+          hashes = {}
+          for row in tile['results']:
+              assert row['byte_identical'] and row['repeats'] == 15 and len(row['samples_ms']) == 8
+              assert row['pixels'] == 64 and set(row['samples_ms']) == expected_modes
+              assert row['learning_enabled'] is False
+              for values in row['samples_ms'].values():
+                  assert len(values) == 15 and all(math.isfinite(x) and x > 0 for x in values)
+              digest = (row['image_sha256'], row['color_sha256'], row['depth_sha256'])
+              assert hashes.setdefault(row['scene'], digest) == digest
+          assert asset['protocol'] == 'are.asset-pipeline-benchmark.v1'
+          assert asset['input']['asset_class'] == 'generated_glb_fixture'
+          assert asset['input']['triangles'] == 28800 and len(asset['samples']) == 15
+          assert asset['config'] == dict(pixels=64, workers=4, tile_size=32, sample_time=0.,
+                                         clip_index=None, render_profile='diagnostic', policy='combined',
+                                         grid_segments=120)
+          assert asset['full_buffer_replay_parity'] and asset['native_serial_baseline_candidate_parity']
+          assert not asset['single_frame_end_to_end_latency'] and not asset['hardware_gpu_submitted']
+          for row in asset['samples']:
+              assert row['output_digests'] == asset['reference_output']
+              assert row['native_receipt']['full_buffer_parity']
+              assert all(math.isfinite(x) and x >= 0 for x in row['wall_ms'].values())
+          assert load['protocol'] == 'are.cpu-load-stress.v2' and not load['combined_score_reported']
+          assert len(load['compute_stages']) == 6 and len(load['graphics_stages']) == 4
+          for row in load['compute_stages'] + load['graphics_stages']:
+              assert row['replay_byte_identical'] and len(row['samples_ms']) == 15
+              assert all(math.isfinite(x) and x > 0 for x in row['samples_ms'])
+          assert all(row['learning_enabled'] is False for row in load['graphics_stages'])
+          lines = ['# CPU render and asset stress evidence', '', f'Source commit: `{expected}`', '',
+                   '48 tile/worker/scenario cells × 8 modes × 15 complete CPU draws passed color/depth parity.',
+                   '15 checked native pipeline invocations imported the generated 28,800-triangle GLB.',
+                   'Six GEMM kernel loads and four complete sphere draw loads retained 15 raw samples each.',
+                   '', 'Generated fixtures are not independently sourced model evidence. Native pipeline wall time',
+                   'includes reference/warmup/A-B/readback work and is not single-frame latency. Cache state is',
+                   'uncontrolled; these observations impose no shared-runner timing threshold or policy promotion.', '']
+          for name in ('tiles.json', 'asset.json', 'benchmark_load_curve_report.json'):
+              lines.append(f'- `{name}` SHA-256: `{hashlib.sha256((root / name).read_bytes()).hexdigest()}`')
+          summary = '\n'.join(lines) + '\n'
+          (root / 'summary.md').write_text(summary)
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as stream:
+              stream.write(summary)
+          print('RENDER_STRESS_RECEIPTS_VERIFIED', expected)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: render-stress-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/render-stress/
+          if-no-files-found: error
+          retention-days: 90
