@@ -1,0 +1,27 @@
+{
+  "declared_license": "MIT",
+  "files": [
+    {
+      "bytes": 1507,
+      "git_blob": "e804b449d2c4fd0f1c9cea7283a2061fd8b1afdf",
+      "path": "PixelShader.usf",
+      "sha256": "ae1c9588c0fa13dc55826f7e7643a565af9828246ea3f483b06bd5a2a5b7881b",
+      "storage_encoding": "base64",
+      "storage_path": "PixelShader.usf.b64",
+      "upstream_path": "Plugins/TemaranShaderTutorial/Shaders/Private/PixelShader.usf"
+    },
+    {
+      "bytes": 1282,
+      "git_blob": "adf0dc733c2f3dcd4d3435db82dd714c9c7afbc0",
+      "path": "License.txt",
+      "sha256": "1d99a859bb5b06db3e7d5b1041076cb235dc20cd87aca274901659dfe1f70086",
+      "upstream_path": "License.txt"
+    }
+  ],
+  "input_class": "upstream_shader_source_unmodified",
+  "protocol": "are.unreal-source-reference.v1",
+  "repository": "https://github.com/Temaran/UnrealEngineShaderPluginDemo",
+  "revision": "6eb1f092c05ec593dccb83f9b110fb1abaf754bb",
+  "storage_note": "Lossless encoding preserves original upstream whitespace without relaxing repository whitespace checks.",
+  "upstream_compilation_replicated": false
+}
