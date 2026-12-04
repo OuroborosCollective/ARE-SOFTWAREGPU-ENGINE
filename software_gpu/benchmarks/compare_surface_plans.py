@@ -173,7 +173,7 @@ def checkout_identity():
 
 
 def measure_scene(name, mesh, faces, size, workers, repeats, ablation=False,
-                  deadline=None, spec=None, adaptive=False):
+                  deadline=None, spec=None, adaptive=False, tile_size=32):
     modes = mode_table(ablation, adaptive=adaptive)
     engines = {}
     times = {label: [] for label, _, _, _ in modes}
@@ -187,7 +187,7 @@ def measure_scene(name, mesh, faces, size, workers, repeats, ablation=False,
             policy = (override if isinstance(override, SurfacePlanPolicy) else
                       ablation_policy(**override) if override else None)
             engines[label] = (fb, SoftwareRasterizer(fb, backend=backend, num_threads=workers,
-                                                    plan_policy=policy), shader())
+                                                    plan_policy=policy, tile_size=tile_size), shader())
         for run in range(repeats + 1):
             round_start = time.monotonic()
             # Rotate order to reduce systematic warm-cache/order bias.
@@ -237,7 +237,9 @@ def measure_scene(name, mesh, faces, size, workers, repeats, ablation=False,
                     raise RuntimeError("SURFACE_PLAN_BENCHMARK_BUDGET_EXCEEDED:" + name)
         medians = {label: statistics.median(values) for label, values in times.items()}
         result = {"scene": name, "triangles": len(faces), "pixels": size,
-                  "workers": workers, "repeats": repeats, "byte_identical": True,
+                  "workers": workers, "tile_size": tile_size,
+                  "measurement_scope": "full_cpu_draw",
+                  "repeats": repeats, "byte_identical": True,
                   "image_sha256": digest, "color_sha256": color_digest,
                   "depth_sha256": depth_digest, "median_frame_ms": medians,
                   "samples_ms": times,
