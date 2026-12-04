@@ -151,6 +151,27 @@ def environment():
         "numpy_build": numpy_build}, default=str))
 
 
+def checkout_identity():
+    """Bind the receipt to the exact clean checked-out tracked source revision.
+
+    An unavailable or dirty checkout remains explicitly unverified, never guessed.
+    """
+    root = Path(__file__).resolve().parents[2]
+    try:
+        head = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--verify", "HEAD"],
+            capture_output=True, text=True, check=True, timeout=5).stdout.strip()
+        status = subprocess.run(
+            ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no",
+             "--", "software_gpu"],
+            capture_output=True, text=True, check=True, timeout=5).stdout
+        verified = len(head) == 40 and all(ch in "0123456789abcdef" for ch in head)
+        return {"head": head if verified else None,
+                "tracked_sources_clean": verified and not bool(status.strip())}
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return {"head": None, "tracked_sources_clean": False}
+
+
 def measure_scene(name, mesh, faces, size, workers, repeats, ablation=False,
                   deadline=None, spec=None, adaptive=False):
     modes = mode_table(ablation, adaptive=adaptive)
@@ -315,6 +336,7 @@ def main(argv=None):
     receipt = {"protocol": "are.surface-plan-benchmark.v1", "python": platform.python_version(),
                "os": platform.platform(), "numpy": np.__version__,
                "environment": environment(),
+               "checkout": checkout_identity(),
                "benchmark_source_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                "fixture_source_sha256": hashlib.sha256(
                    Path(__file__).with_name("compare_tile_backends.py").read_bytes()).hexdigest(),
