@@ -1,0 +1,26 @@
+[Unit]
+Description=Stage exact 1500-record ARE learning batches at a 4115-record threshold
+ConditionPathExists=/var/lib/unityarpg/.local/state/are-softwaregpu/learning-v1.sqlite3
+
+[Service]
+Type=oneshot
+User=unityarpg
+Group=unityarpg
+UMask=0077
+WorkingDirectory=/opt/are-learning-export/current
+ExecStart=/opt/are-media/learning-current/venv/bin/python -m software_gpu.training.export_bridge stage --db /var/lib/unityarpg/.local/state/are-softwaregpu/learning-v1.sqlite3 --output-dir /var/lib/unityarpg/.local/state/are-softwaregpu/export-staging
+Environment=HOME=/var/lib/unityarpg
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=OMP_NUM_THREADS=1
+Environment=ARE_LEARNING_DB=off
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/unityarpg/.local/state/are-softwaregpu
+PrivateNetwork=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+MemoryMax=512M
+CPUQuota=50%
+Nice=15
+TimeoutStartSec=90s

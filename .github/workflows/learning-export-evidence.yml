@@ -1,0 +1,82 @@
+name: Learning export capture evidence
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/learning-export-evidence.yml'
+      - 'software_gpu/training/**'
+      - 'software_gpu/learning.py'
+      - 'software_gpu/refinement.py'
+      - 'software_gpu/graphics/**'
+      - 'software_gpu/tests/test_learning_export*.py'
+      - 'tools/verify_learning_export.py'
+      - 'ops/learning-export/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/learning-export-evidence.yml'
+      - 'software_gpu/training/**'
+      - 'software_gpu/learning.py'
+      - 'software_gpu/refinement.py'
+      - 'software_gpu/graphics/**'
+      - 'software_gpu/tests/test_learning_export*.py'
+      - 'tools/verify_learning_export.py'
+      - 'ops/learning-export/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    name: 4115 real CPU draws / exact 1500-record reservation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      ARE_LEARNING_DB: 'off'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Install ordinary CPU dependency
+        run: python -m pip install --disable-pip-version-check 'numpy>=1.20,<3'
+      - name: Exercise capture and offline delivery contracts
+        run: python -m unittest software_gpu.tests.test_learning_export software_gpu.tests.test_learning_export_bridge -v
+      - name: Render every observation into an isolated fixture database
+        run: python -m tools.verify_learning_export --output "${RUNNER_TEMP}/learning-export-runtime"
+      - name: Read back source bindings and exact runtime counts
+        run: |
+          python - <<'PY'
+          import hashlib, json, os, subprocess
+          from pathlib import Path
+          root = Path(os.environ['RUNNER_TEMP']) / 'learning-export-runtime'
+          report = json.loads((root / 'report.json').read_text())
+          assert report['measured_draws'] == 4115
+          assert report['reserved_record_count'] == 1500
+          assert report['source_samples_retained'] == 4096
+          assert report['below_threshold_rejected_at'] == 4114
+          assert report['all_draws_full_color_depth_equal'] is True
+          assert report['pending_retry_identical'] is True
+          assert report['external_delivery_performed'] is False
+          assert report['production_database_touched'] is False
+          for name, digest in report['source_sha256'].items():
+              original = subprocess.check_output(['git', '--no-replace-objects', 'show', 'HEAD:' + name])
+              assert hashlib.sha256(original).hexdigest() == digest, name
+          subprocess.run(['git', 'diff', '--exit-code', 'HEAD'], check=True)
+          head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+          (root / 'revision.json').write_text(json.dumps({'head': head, 'generated_fixture_only': True}) + '\n')
+          print('LEARNING_EXPORT_REAL_DRAW_READBACK_OK', head)
+          PY
+      - name: Preserve generated-fixture evidence, never production learner data
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: learning-export-fixture-evidence-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/learning-export-runtime
+          retention-days: 90
+          if-no-files-found: error
