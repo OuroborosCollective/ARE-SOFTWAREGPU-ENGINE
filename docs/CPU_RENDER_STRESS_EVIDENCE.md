@@ -18,12 +18,15 @@ Each public benchmark requires at least 15 raw observations. Reports retain
 source revision, source hashes and host/runtime configuration. Median, p95,
 dispersion and actual output hashes permit inspection of a result without treating
 its median as a universal speed claim. Host caches and shared-host scheduling are
-uncontrolled. No code flushes caches or labels these measurements cold I/O.
+uncontrolled. No code flushes caches or labels these measurements cold I/O. The Python draw
+benchmarks reject a renderer with an attached learner, including an existing
+default database. Set `ARE_LEARNING_DB=off` explicitly for fixed-policy runs;
+the receipt confirms `learning_enabled=false` after checking the actual renderer.
 
 ## Tile, worker and batch stress
 
 ```bash
-python -m software_gpu.benchmarks.benchmark_tile_workers \
+ARE_LEARNING_DB=off python -m software_gpu.benchmarks.benchmark_tile_workers \
   --output /tmp/are-evidence/tiles.json \
   --pixels 64 --workers 1 2 4 8 --tile-sizes 8 16 32 64 \
   --repeats 15 --max-seconds 600
@@ -65,7 +68,7 @@ admission or unsupported animation features.
 ## Legacy load benchmark correction
 
 ```bash
-ARE_SOFTWAREGPU_OUTPUT_DIR=/tmp/are-evidence \
+ARE_LEARNING_DB=off ARE_SOFTWAREGPU_OUTPUT_DIR=/tmp/are-evidence \
   python -m software_gpu.benchmarks.load_stress_benchmark
 ```
 

@@ -5,13 +5,20 @@ asset provenance or a GPU performance claim. Timings are not pass thresholds.
 """
 import hashlib
 import math
+import os
+from pathlib import Path
 import statistics
+import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 from software_gpu.benchmarks import load_stress_benchmark as benchmark
+from software_gpu.benchmarks.compare_tile_backends import FlatShader, make_fixture
 from software_gpu.core.device import VirtualGPU
+from software_gpu.learning import LocalLearner, default_db
 
 
 class StressSphereGeometryTests(unittest.TestCase):
@@ -92,7 +99,8 @@ class RealStressMeasurementTests(unittest.TestCase):
         self.assertEqual(first["input_sha256"], hashlib.sha256(a.tobytes() + b.tobytes()).hexdigest())
 
     def test_full_draw_retains_actual_color_and_float32_depth_replay(self):
-        row = benchmark.measure_graphics_stage(4, 6, pixels=(24, 24), workers=1, repeats=15)
+        with patch.dict(os.environ, {"ARE_LEARNING_DB": "off"}):
+            row = benchmark.measure_graphics_stage(4, 6, pixels=(24, 24), workers=1, repeats=15)
         self.assertEqual(row["scope"], "cpu_framebuffer_clear_and_complete_draw")
         self.assertEqual(row["triangles"], 48)
         self.assertEqual(len(row["samples_ms"]), 15)
@@ -103,6 +111,7 @@ class RealStressMeasurementTests(unittest.TestCase):
         self.assertTrue(row["replay_byte_identical"])
         self.assertFalse(row["asset_import_measured"])
         self.assertFalse(row["presentation_measured"])
+        self.assertFalse(row["learning_enabled"])
 
     def test_measurement_rejects_insufficient_repeats_before_work(self):
         device = VirtualGPU.get_current_device()
@@ -114,6 +123,102 @@ class RealStressMeasurementTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "STRESS_REPEATS"):
                     benchmark.measure_graphics_stage(4, 6, pixels=(24, 24), workers=1, repeats=repeats)
         self.assertEqual(device.memory.allocated_bytes, before)
+
+
+class RealStressLearningIsolationTests(unittest.TestCase):
+    """Real SQLite stores and renderers; environment changes configure the tests."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="are-stress-learning-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        settings = patch.dict(os.environ, {
+            "XDG_STATE_HOME": str(self.root / "state"),
+            "ARE_LEARNING_DB": "off", "ARE_REFINEMENT_MODE": "learn",
+        })
+        settings.start()
+        self.addCleanup(settings.stop)
+
+    def _seed_actual_store(self, path):
+        learner = LocalLearner(path)
+        renderer = benchmark.SoftwareRasterizer(benchmark.Framebuffer(24, 24), num_threads=1)
+        try:
+            self.assertIsNotNone(renderer.local_learner)
+            self.assertEqual(renderer.local_learner.path, path.resolve())
+            vertices, faces = make_fixture(1, .4)
+            renderer.draw_mesh(vertices, faces, FlatShader())
+        finally:
+            renderer.executor.shutdown(wait=True)
+        self.assertGreater(len(learner.samples()), 0)
+        return learner
+
+    def _assert_learning_rejected(self, learner, *, renderer_expected):
+        samples, profiles = learner.samples(), learner.status()
+        device = VirtualGPU.get_current_device()
+        draws_before = device.total_draw_calls
+        renderers, error = [], None
+        init_code = benchmark.SoftwareRasterizer.__init__.__code__
+        previous_profile = sys.getprofile()
+
+        def capture_actual_renderer(frame, event, result):
+            # Observe the real constructor without replacing any renderer or DB.
+            if event == "return" and frame.f_code is init_code:
+                renderers.append(frame.f_locals["self"])
+
+        sys.setprofile(capture_actual_renderer)
+        try:
+            try:
+                benchmark.measure_graphics_stage(4, 6, pixels=(24, 24), workers=1)
+            except ValueError as exc:
+                error = exc
+        finally:
+            sys.setprofile(previous_profile)
+        with self.subTest(gate="reject_active_learning"):
+            self.assertEqual(str(error), "STRESS_REQUIRES_FIXED_POLICY_WITHOUT_LEARNING_DB")
+        with self.subTest(gate="no_draw_before_rejection"):
+            self.assertEqual(device.total_draw_calls, draws_before)
+        with self.subTest(gate="learning_rows_unchanged"):
+            self.assertEqual(len(learner.samples()), len(samples))
+            self.assertEqual(learner.samples(), samples)
+            self.assertEqual(learner.status(), profiles)
+        self.assertEqual(len(renderers), int(renderer_expected))
+        for renderer in renderers:
+            try:
+                with self.assertRaisesRegex(RuntimeError, "shutdown"):
+                    renderer.executor.submit(lambda: None)
+            finally:
+                renderer.executor.shutdown(wait=True)
+
+    def test_existing_default_database_is_rejected_without_learning_or_draw(self):
+        os.environ.pop("ARE_LEARNING_DB", None)
+        learner = self._seed_actual_store(default_db())
+        self._assert_learning_rejected(learner, renderer_expected=True)
+
+    def test_explicit_database_is_rejected_without_learning_or_draw(self):
+        path = self.root / "explicit.sqlite3"
+        os.environ["ARE_LEARNING_DB"] = str(path)
+        learner = self._seed_actual_store(path)
+        self._assert_learning_rejected(learner, renderer_expected=False)
+
+    def test_explicit_missing_database_is_not_created(self):
+        path = self.root / "missing.sqlite3"
+        os.environ["ARE_LEARNING_DB"] = str(path)
+        with self.assertRaisesRegex(ValueError, "STRESS_REQUIRES_FIXED_POLICY_WITHOUT_LEARNING_DB"):
+            benchmark.measure_graphics_stage(4, 6, pixels=(24, 24), workers=1)
+        self.assertFalse(path.exists())
+
+    def test_off_allows_real_draws_without_changing_existing_default_database(self):
+        os.environ.pop("ARE_LEARNING_DB", None)
+        learner = self._seed_actual_store(default_db())
+        samples, profiles = learner.samples(), learner.status()
+        os.environ["ARE_LEARNING_DB"] = "off"
+        row = benchmark.measure_graphics_stage(4, 6, pixels=(24, 24), workers=1)
+        self.assertFalse(row["learning_enabled"])
+        self.assertTrue(row["replay_byte_identical"])
+        self.assertEqual(len(row["samples_ms"]), 15)
+        self.assertGreater(row["written_pixels"], 0)
+        self.assertEqual(learner.samples(), samples)
+        self.assertEqual(learner.status(), profiles)
 
 
 if __name__ == "__main__":

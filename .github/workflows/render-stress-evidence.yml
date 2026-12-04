@@ -26,6 +26,7 @@ jobs:
       OPENBLAS_NUM_THREADS: '1'
       MKL_NUM_THREADS: '1'
       NUMEXPR_NUM_THREADS: '1'
+      ARE_LEARNING_DB: 'off'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -97,6 +98,7 @@ jobs:
           for row in tile['results']:
               assert row['byte_identical'] and row['repeats'] == 15 and len(row['samples_ms']) == 8
               assert row['pixels'] == 64 and set(row['samples_ms']) == expected_modes
+              assert row['learning_enabled'] is False
               for values in row['samples_ms'].values():
                   assert len(values) == 15 and all(math.isfinite(x) and x > 0 for x in values)
               digest = (row['image_sha256'], row['color_sha256'], row['depth_sha256'])
@@ -118,6 +120,7 @@ jobs:
           for row in load['compute_stages'] + load['graphics_stages']:
               assert row['replay_byte_identical'] and len(row['samples_ms']) == 15
               assert all(math.isfinite(x) and x > 0 for x in row['samples_ms'])
+          assert all(row['learning_enabled'] is False for row in load['graphics_stages'])
           lines = ['# CPU render and asset stress evidence', '', f'Source commit: `{expected}`', '',
                    '48 tile/worker/scenario cells × 8 modes × 15 complete CPU draws passed color/depth parity.',
                    '15 checked native pipeline invocations imported the generated 28,800-triangle GLB.',

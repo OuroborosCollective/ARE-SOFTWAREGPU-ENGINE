@@ -13,9 +13,10 @@ hat die drei Benchmarkprogramme und den Quellen-Readback erfolgreich ausgeführt
 Das [Originalartefakt 15846066750](https://github.com/OuroborosCollective/ARE-SOFTWAREGPU-ENGINE/actions/runs/47342200095/artifacts/15846066750)
 wurde heruntergeladen, sein ZIP-SHA-256 unabhängig nachgerechnet und die JSON-Daten
 gegen die originalen Git-Blobs nachgeprüft. Ein zweiter Lauf erfolgte über Sovott v2
-in einem isolierten, sauberen VPS-Checkout derselben Revision. Seine Rohbelege und
-die ursprünglichen RED/GREEN-Logs liegen im privaten Projektjournal; keine privaten
-Modelldateien wurden in das öffentliche Repository übernommen.
+in einem isolierten, sauberen VPS-Checkout derselben Revision. Die ursprünglichen RED/GREEN-Logs sind im privaten Projektjournal verzeichnet.
+Das vollständige VPS-Roharchiv bleibt an den Arbeitsorten erhalten: Sein Upload
+in ein weiteres Repository wurde durch die automatische Freigabeprüfung abgelehnt.
+Private Modelldateien wurden nicht in das öffentliche Repository übernommen.
 
 | Original | SHA-256 |
 |---|---|
@@ -29,6 +30,23 @@ Modelldateien wurden in das öffentliche Repository übernommen.
 | VPS getrennter Lasttest | `3803c41a456982e241f4920eb29117aefe218a5dd1e4d0c29d5fc0ca58b080de` |
 
 ## Tatsächliche Lasten und Ergebnisse
+
+Der erste VPS-Lauf verwendete Python 3.10.12/NumPy 2.2.6. Er war ein
+zusätzlicher beobachteter Lauf außerhalb des deklarierten Python-3.11/3.12-
+Supportbereichs; er ersetzt kein unterstütztes Plattform-Gate. Die korrigierte
+Messstrecke wird auf dem VPS in einer isolierten Python-3.11-Umgebung ausgeführt.
+
+**Grenze des ersten Laufs:** Die Revision oben protokolliert noch nicht den
+Lernerzustand der Python-Matrix und des Kugel-Lasttests. Bei einer vorhandenen
+lokalen Default-Lerndatenbank könnte zusätzliche Lernarbeit in der Zeit enthalten
+sein. Die ursprünglichen Python-Zeiten bleiben reale Beobachtungen, sind jedoch
+kein abgeschlossener Nachweis fester Policies. Die nachfolgende Korrektur weist
+solche Renderer vor dem ersten Draw ab, verhindert das Anlegen expliziter
+Lerndatenbanken und prüft tatsächliche SQLite-Zustände in realen Gegenproben.
+Die aktuelle CI erzwingt `ARE_LEARNING_DB=off`, prüft
+`learning_enabled=false` und wiederholt die gesamte Messstrecke am jeweiligen
+exakten Head. Die daraus entstehenden Artefakte sind über PR #376 erreichbar. Die hier getrennt ausgewiesene native GLB-Pipeline mit expliziter
+Workerzahl verwendet diesen Python-Lernpfad nicht.
 
 Beide Umgebungen prüften drei deterministische Szenen mit Workern 1/2/4/8 und
 Tilegrößen 8/16/32/64: **48 Konfigurationen × acht bestehende Render-Modi ×
@@ -75,6 +93,13 @@ der Reparatur drei unabhängige Achsen und Einheitsradius. Ihre dokumentierten
 degenerierten Polflächen werden nicht als zusätzliche sichtbare Geometrie gezählt.
 
 ## Kausale Regressionen und offene Grenzen
+
+Nach dem Learner-Review bestanden **58/58** integrierte fokussierte Fälle.
+Die neuen Gegenproben verwenden echte temporäre SQLite-Dateien und Renderer:
+vorhandene Default-DB, explizite vorhandene/fehlende DB sowie explizites `off`.
+Abgelehnte Läufe führen keinen Benchmark-Draw aus, erzeugen keine fehlende
+explizite Datenbank, erhalten Lern-Samples/Modelle/Schema und schließen ihre
+Executors. Bei `off` bleiben 15 tatsächliche Replay-Draws möglich.
 
 Die vollständige lokale Suite lief mit **1.147 Tests in 419,136 Sekunden**
 erfolgreich durch; **56 Fälle waren ausdrücklich übersprungen**, unter anderem

@@ -32,6 +32,7 @@ SOURCE_PATHS = (
     "software_gpu/benchmarks/compare_surface_plans.py",
     "software_gpu/benchmarks/compare_tile_backends.py",
     "software_gpu/integrations/aurion/offline_render_worker.py",
+    "software_gpu/learning.py",
     *("software_gpu/graphics/" + name for name in (
         "rasterizer.py", "geometry.py", "tile_backend.py", "surface_plan.py",
         "framebuffer.py", "batch_shader.py", "shader.py")),
@@ -90,7 +91,7 @@ def _validate(pixels, workers, tile_sizes, repeats, scenes, max_seconds):
     if (not isinstance(scenes, (tuple, list)) or not scenes
             or any(name not in SCENES for name in scenes) or len(set(scenes)) != len(scenes)):
         raise ValueError("TILE_MATRIX_SCENE")
-    if os.environ.get("ARE_LEARNING_DB"):
+    if os.environ.get("ARE_LEARNING_DB") not in (None, "", "off"):
         raise ValueError("TILE_MATRIX_REQUIRES_FIXED_POLICY_WITHOUT_LEARNING_DB")
 
 
@@ -126,6 +127,7 @@ def run_matrix(*, pixels=64, workers=(1, 2, 4, 8), tile_sizes=(8, 16, 32, 64),
             "warmup_draws_per_mode": 1,
             "configuration_order": "workers_then_tile_size_separate_sessions",
             "cross_configuration_rgba_depth_parity": True,
+            "learning_enabled": False,
             "performance_sample_count_sufficient": repeats >= 15,
             "automatic_activation": False, "gpu_parity_established": False,
             "hardware_cache_counters_measured": False, "results": rows}

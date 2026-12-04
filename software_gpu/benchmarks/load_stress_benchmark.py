@@ -9,6 +9,7 @@ score. Cache state is uncontrolled; these are warm, in-process measurements.
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import platform
 import statistics
@@ -31,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCE_PATHS = (
     "software_gpu/benchmarks/load_stress_benchmark.py",
     "software_gpu/benchmarks/compare_surface_plans.py",
+    "software_gpu/learning.py",
     *("software_gpu/core/" + name for name in (
         "device.py", "memory.py", "types.py", "vps_governor.py", "output.py")),
     *("software_gpu/compute/" + name for name in (
@@ -145,6 +147,7 @@ def measure_graphics_stage(rings, sectors, *, pixels=(200, 150), workers=1, repe
 
     Mesh generation, shader/renderer construction and buffer hashing are outside
     the timer. Import, display presentation and scene lifecycle are not measured.
+    Active learning is rejected before drawing or recording benchmark samples.
     """
     _check_repeats(repeats)
     if (not isinstance(pixels, (tuple, list)) or len(pixels) != 2
@@ -152,6 +155,9 @@ def measure_graphics_stage(rings, sectors, *, pixels=(200, 150), workers=1, repe
         raise ValueError("STRESS_FRAME_SIZE")
     if type(workers) is not int or not 1 <= workers <= 64:
         raise ValueError("STRESS_WORKERS")
+    if os.environ.get("ARE_LEARNING_DB") not in (None, "", "off"):
+        # Reject explicit stores before the constructor can create/open one.
+        raise ValueError("STRESS_REQUIRES_FIXED_POLICY_WITHOUT_LEARNING_DB")
     vertices, faces = generate_stress_mesh(rings, sectors)
     width, height = pixels
     fb = Framebuffer(width, height)
@@ -167,6 +173,9 @@ def measure_graphics_stage(rings, sectors, *, pixels=(200, 150), workers=1, repe
         renderer.draw_mesh(vertices, faces, shader)
     samples = []
     try:
+        # An unset setting can still activate an existing default database.
+        if renderer.local_learner is not None:
+            raise ValueError("STRESS_REQUIRES_FIXED_POLICY_WITHOUT_LEARNING_DB")
         draw()
         rgba, depth = fb.color_buffer.tobytes(), fb.depth_buffer.tobytes()
         for _ in range(repeats):
@@ -187,7 +196,7 @@ def measure_graphics_stage(rings, sectors, *, pixels=(200, 150), workers=1, repe
     return {"scope": "cpu_framebuffer_clear_and_complete_draw", "rings": rings,
             "sectors": sectors, "triangles": len(faces), "pixels": list(pixels),
             "polar_degenerate_triangles": 2 * sectors, "workers": workers,
-            "backend": "tiles", "tile_size": 32,
+            "backend": "tiles", "tile_size": 32, "learning_enabled": False,
             "samples_ms": samples, "statistics_ms": stats,
             "draws_per_second_from_median": 1000 / stats["median"],
             "input_sha256": hashlib.sha256(mesh_bytes).hexdigest(),

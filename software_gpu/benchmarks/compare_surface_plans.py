@@ -174,6 +174,10 @@ def checkout_identity():
 
 def measure_scene(name, mesh, faces, size, workers, repeats, ablation=False,
                   deadline=None, spec=None, adaptive=False, tile_size=32):
+    # An explicit path can create a store during renderer construction, so
+    # reject it before constructing any engine, including a missing database.
+    if os.environ.get("ARE_LEARNING_DB") not in (None, "", "off"):
+        raise ValueError("SURFACE_PLAN_REQUIRES_FIXED_POLICY_WITHOUT_LEARNING")
     modes = mode_table(ablation, adaptive=adaptive)
     engines = {}
     times = {label: [] for label, _, _, _ in modes}
@@ -188,6 +192,10 @@ def measure_scene(name, mesh, faces, size, workers, repeats, ablation=False,
                       ablation_policy(**override) if override else None)
             engines[label] = (fb, SoftwareRasterizer(fb, backend=backend, num_threads=workers,
                                                     plan_policy=policy, tile_size=tile_size), shader())
+            # Register first so finally owns shutdown, then stop before a later
+            # tiles-plan engine can initialize the learner's refiner schema.
+            if engines[label][1].local_learner is not None:
+                raise ValueError("SURFACE_PLAN_REQUIRES_FIXED_POLICY_WITHOUT_LEARNING")
         for run in range(repeats + 1):
             round_start = time.monotonic()
             # Rotate order to reduce systematic warm-cache/order bias.
@@ -197,6 +205,11 @@ def measure_scene(name, mesh, faces, size, workers, repeats, ablation=False,
                 if deadline is not None and time.monotonic() >= deadline:
                     raise RuntimeError("SURFACE_PLAN_BENCHMARK_BUDGET_EXCEEDED:" + name)
                 fb, engine, shader = engines[label]
+                # Configuration can activate the default SQLite learner even
+                # with ARE_LEARNING_DB unset. Inspect the actual engine rather
+                # than inferring a fixed policy from environment variables.
+                if engine.local_learner is not None:
+                    raise ValueError("SURFACE_PLAN_REQUIRES_FIXED_POLICY_WITHOUT_LEARNING")
                 fb.clear(16, 25, 38, 255, depth=1.0)
                 override = overrides.get(label)
                 start = time.perf_counter_ns()
@@ -239,6 +252,7 @@ def measure_scene(name, mesh, faces, size, workers, repeats, ablation=False,
         result = {"scene": name, "triangles": len(faces), "pixels": size,
                   "workers": workers, "tile_size": tile_size,
                   "measurement_scope": "full_cpu_draw",
+                  "learning_enabled": False,
                   "repeats": repeats, "byte_identical": True,
                   "image_sha256": digest, "color_sha256": color_digest,
                   "depth_sha256": depth_digest, "median_frame_ms": medians,
