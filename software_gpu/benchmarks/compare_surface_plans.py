@@ -163,7 +163,7 @@ def checkout_identity():
             capture_output=True, text=True, check=True, timeout=5).stdout.strip()
         status = subprocess.run(
             ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no",
-             "--", "software_gpu"],
+             "--"],
             capture_output=True, text=True, check=True, timeout=5).stdout
         verified = len(head) == 40 and all(ch in "0123456789abcdef" for ch in head)
         return {"head": head if verified else None,
