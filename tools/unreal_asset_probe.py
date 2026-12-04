@@ -16,10 +16,13 @@ import sys
 from typing import Iterable
 
 PROTOCOL = "are.unreal-preflight.v1"
+ANALYSIS_VERSION = 2
 MAX_FILES = 10000
 MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024
 MAX_SHADER_SOURCE_BYTES = 16 * 1024 * 1024
 MAX_TOTAL_BYTES = 8 * 1024 * 1024 * 1024
+MAX_INCLUDES_PER_FILE = 8192
+MAX_TOTAL_INCLUDES = 65536
 UASSET_MAGIC = bytes.fromhex("c1832a9e")
 
 ASSET_EXTENSIONS = {
@@ -51,6 +54,23 @@ KNOWN_HINTS = {
     "texture": "texture",
     "world": "world",
 }
+PREFIX_HINTS = {
+    "sm": "static-mesh", "sk": "skeletal-mesh", "m": "material",
+    "mi": "material-instance", "t": "texture", "skel": "skeleton",
+    "as": "animation", "bp": "blueprint",
+}
+PREPROCESSOR_DIRECTIVES = frozenset((
+    "define", "elif", "else", "endif", "error", "if", "ifdef", "ifndef",
+    "include", "line", "pragma", "undef", "warning",
+))
+DIRECTIVE = re.compile(r"^[^\S\r\n]*#[^\S\r\n]*([A-Za-z_][A-Za-z0-9_]*)\b")
+FUNCTION_SYNTAX = re.compile(
+    # Identifier return types may name structs; statement keywords cannot.
+    # This still identifies syntax candidates without resolving any type.
+    r"\b(?!(?:return|else|if|for|while|do|switch|case|default|break|continue|discard)\b)"
+    r"[A-Za-z_][A-Za-z0-9_]*"
+    r"\s+[A-Za-z_][A-Za-z0-9_]*\s*\([^(){};]*\)"
+    r"\s*(?::\s*[A-Za-z_][A-Za-z0-9_]*\s*)?(?:\{|;)")
 
 
 class UnrealPreflightError(ValueError):
@@ -92,8 +112,120 @@ def _iter_files(root: Path) -> Iterable[tuple[str, Path]]:
 
 
 def _logical_hints(relative: str) -> list[str]:
-    names = re.split(r"[^A-Za-z0-9]+", Path(relative).stem.lower())
-    return sorted({hint for token, hint in KNOWN_HINTS.items() if token in names})
+    stem = Path(relative).stem.lower()
+    names = re.split(r"[^A-Za-z0-9]+", stem)
+    hints = {hint for token, hint in KNOWN_HINTS.items() if token in names}
+    prefix, separator, name = stem.partition("_")
+    if separator and name and prefix in PREFIX_HINTS:
+        hints.add(PREFIX_HINTS[prefix])
+    return sorted(hints)
+
+
+def _logical_lines(text: str):
+    """Splice escaped physical newlines before recognizing comments/directives.
+
+    Segment origins retain physical line numbers without a per-character map.
+    No macros or conditional branches are evaluated.
+    """
+    parts, origins, length, line_number = [], [], 0, 0
+    for physical in re.finditer(r"[^\r\n]*(?:\r\n|\r|\n|$)", text):
+        line = physical.group()
+        if not line:
+            continue
+        line_number += 1
+        origins.append((length, line_number))
+        ending = "\r\n" if line.endswith("\r\n") else line[-1:] if line.endswith(("\r", "\n")) else ""
+        continued = bool(ending) and line[:-len(ending)].endswith("\\")
+        part = line[:-(len(ending) + 1)] if continued else line
+        parts.append(part)
+        length += len(part)
+        if not continued:
+            yield "".join(parts), origins, line_number
+            parts, origins, length = [], [], 0
+    if parts:
+        yield "".join(parts), origins, line_number
+
+
+def _blank(text: str) -> str:
+    return re.sub(r"[^\r\n]+", lambda match: " " * len(match.group()), text)
+
+
+def _lex_line(text: str, in_block: bool, prefix: str) -> tuple[str, str, bool, str]:
+    """Return comment-free operand text and comment/string-free syntax text.
+
+    Angle header names are opaque literals only after an exact include token.
+    This is lexical inspection, not HLSL parsing or include resolution.
+    """
+    visible, syntax = [], []
+    index = start = 0
+    while index < len(text):
+        if in_block or text.startswith("/*", index):
+            visible.append(text[start:index]); syntax.append(text[start:index])
+            end = text.find("*/", index if in_block else index + 2)
+            in_block = end < 0
+            end = len(text) if in_block else end + 2
+            # A block comment is whitespace even across physical newlines;
+            # those newlines do not finish an in-progress directive. Keep the
+            # character count so original segment offsets still locate '#'.
+            masked = " " * (end - index)
+            visible.append(masked); syntax.append(masked)
+            index = start = end
+            continue
+        if text.startswith("//", index):
+            visible.append(text[start:index]); syntax.append(text[start:index])
+            masked = _blank(text[index:])
+            visible.append(masked); syntax.append(masked)
+            index = start = len(text)
+            break
+        char = text[index]
+        if char in ('"', "'") or (char == "<" and prefix == "operand"):
+            visible.append(text[start:index]); syntax.append(text[start:index])
+            closing = ">" if char == "<" else char
+            end = index + 1
+            while end < len(text) and text[end] != closing:
+                _need(text[end] not in "\r\n", "UNREAL_SHADER_SOURCE_LEXICAL")
+                if char != "<" and text[end] == "\\":
+                    end += 1
+                end += 1
+            _need(end < len(text), "UNREAL_SHADER_SOURCE_LEXICAL")
+            end += 1
+            visible.append(text[index:end]); syntax.append(_blank(text[index:end]))
+            index = start = end
+            prefix = "other"
+            continue
+        if prefix == "leading" and not char.isspace():
+            prefix = "directive" if char == "#" else "other"
+        elif prefix == "directive" and not char.isspace():
+            token = re.match(r"[A-Za-z_][A-Za-z0-9_]*", text[index:])
+            if token:
+                prefix = "operand" if token.group() == "include" else "other"
+                index += len(token.group())
+                if token.group() in ("error", "warning"):
+                    # DXC reads user diagnostics as raw text to the end of
+                    # this spliced line, including unmatched quotes/comments.
+                    break
+                continue
+            prefix = "other"
+        elif prefix == "operand" and not char.isspace():
+            prefix = "other"
+        index += 1
+    visible.append(text[start:]); syntax.append(text[start:])
+    return "".join(visible), "".join(syntax), in_block, prefix
+
+
+def _include_metadata(operand: str, line: int) -> dict:
+    kind, path = "macro", None
+    quoted = re.fullmatch(r'"([^"\r\n]+)"', operand)
+    angled = re.fullmatch(r"<([^>\r\n]+)>", operand)
+    if quoted or angled:
+        kind = "quoted" if quoted else "angle"
+        path = (quoted or angled).group(1)
+    path_class = "unresolved"
+    if path is not None and "\\" not in path and not re.match(r"[A-Za-z]:", path):
+        path_class = "virtual" if path.startswith("/") else "relative"
+    return {"line": line, "operand": operand, "kind": kind, "path": path,
+            "path_class": path_class, "resolution": "not_attempted",
+            "conditional_evaluation": False}
 
 
 def _shader_source_metadata(raw: bytes) -> dict:
@@ -102,16 +234,47 @@ def _shader_source_metadata(raw: bytes) -> dict:
         text = raw.decode("utf-8-sig", errors="strict")
     except UnicodeDecodeError:
         raise UnrealPreflightError("UNREAL_SHADER_SOURCE_ENCODING") from None
-    lines = text.splitlines()
-    includes = sum(1 for line in lines if line.lstrip().startswith("#include"))
+    _need("\0" not in text, "UNREAL_SHADER_SOURCE_LEXICAL")
+    includes, syntax = [], []
+    in_block, preprocessor, line_count = False, False, 0
+    visible_parts, code_parts, pending_origins = [], [], []
+    pending_length, prefix = 0, "leading"
+    for logical, origins, line_count in _logical_lines(text):
+        visible, code, in_block, prefix = _lex_line(logical, in_block, prefix)
+        visible_parts.append(visible)
+        code_parts.append(code)
+        pending_origins.extend((offset + pending_length, line) for offset, line in origins)
+        pending_length += len(logical)
+        if in_block:
+            continue
+        visible, code = "".join(visible_parts), "".join(code_parts)
+        directive = DIRECTIVE.match(visible)
+        if directive:
+            token = directive.group(1)
+            preprocessor |= token in PREPROCESSOR_DIRECTIVES
+            if token == "include":
+                _need(len(includes) < MAX_INCLUDES_PER_FILE, "UNREAL_SHADER_INCLUDE_COUNT_LIMIT")
+                position = visible.index("#")
+                physical_line = next(line for offset, line in reversed(pending_origins) if offset <= position)
+                includes.append(_include_metadata(visible[directive.end():].strip(), physical_line))
+            # A macro replacement containing a function is not a declaration.
+            syntax.append(_blank(code))
+        else:
+            syntax.append(code)
+        visible_parts, code_parts, pending_origins = [], [], []
+        pending_length, prefix = 0, "leading"
+    _need(not in_block, "UNREAL_SHADER_SOURCE_LEXICAL")
     markers = {
-        "ue_shader_include": "/Engine/" in text or "/Material/" in text,
-        "hlsl_entrypoint": bool(re.search(
-            r"\b(?:(?:float|half|double|int|uint|bool)(?:[1-4](?:x[1-4])?)?|void)\s+[A-Za-z_]\w*\s*\(", text)),
-        "preprocessor": any(line.lstrip().startswith("#") for line in lines),
+        "ue_shader_include": any(item["path"] is not None and item["path"].startswith(
+            ("/Engine/", "/Material/", "/Plugin/")) for item in includes),
+        "hlsl_entrypoint": bool(FUNCTION_SYNTAX.search("".join(syntax))),
+        "preprocessor": preprocessor,
     }
-    _need(markers["preprocessor"] or markers["ue_shader_include"], "UNREAL_SHADER_SOURCE_MARKERS")
-    return {"encoding": "utf-8", "lines": len(lines), "include_count": includes, "markers": markers}
+    _need(any(markers.values()), "UNREAL_SHADER_SOURCE_MARKERS")
+    return {"encoding": "utf-8", "lines": line_count, "include_count": len(includes),
+            "markers": markers, "includes": includes, "analysis_version": ANALYSIS_VERSION,
+            "analysis_mode": "lexical-unpreprocessed", "conditional_evaluation": False,
+            "hlsl_entrypoint_semantics": "syntax-candidate-not-compiled-or-bound"}
 
 
 def _hash_file(path: Path, size: int, remaining_bytes: int, *, retain: bool) -> tuple[str, bytes, bytes]:
@@ -151,18 +314,25 @@ def _record(relative: str, path: Path, remaining_bytes: int) -> dict:
         "sha256": digest,
         "recognized": True,
         "kind": kind,
+        "recognition_basis": "extension-only",
     }
-    if extension == ".uasset":
+    if extension in (".uasset", ".umap"):
         result["signature"] = "uasset-package-magic" if prefix == UASSET_MAGIC else "magic-mismatch"
         _need(result["signature"] == "uasset-package-magic", "UNREAL_UASSET_MAGIC")
+        result["recognition_basis"] = "extension+legacy-package-tag"
         result["logical_type_hints"] = _logical_hints(relative)
+        result["logical_type_hints_basis"] = "filename-heuristic"
+        if extension == ".umap":
+            result["container_semantics"] = "opaque-unparsed"
     elif extension in SHADER_EXTENSIONS:
         if is_source:
+            result["recognition_basis"] = "extension+lexical-source"
             result["source"] = _shader_source_metadata(raw)
         else:
             result["shader_bytecode"] = "opaque-unparsed"
     else:
         result["logical_type_hints"] = _logical_hints(relative)
+        result["logical_type_hints_basis"] = "filename-heuristic"
         result["container_semantics"] = "opaque-unparsed"
     return result
 
@@ -179,18 +349,22 @@ def inspect_directory(root_dir: str | Path) -> dict:
     records = []
     ignored = []
     total_bytes = 0
+    total_includes = 0
     for relative, path in _iter_files(root):
         extension = path.suffix.lower()
         if extension not in ASSET_EXTENSIONS and extension not in SHADER_EXTENSIONS:
             ignored.append(relative)
             continue
         record = _record(relative, path, MAX_TOTAL_BYTES - total_bytes)
+        total_includes += record.get("source", {}).get("include_count", 0)
+        _need(total_includes <= MAX_TOTAL_INCLUDES, "UNREAL_TOTAL_INCLUDE_COUNT_LIMIT")
         records.append(record)
         total_bytes += record["bytes"]
     assets = [item for item in records if item["kind"] in ASSET_EXTENSIONS.values()]
     shaders = [item for item in records if item["kind"] in SHADER_EXTENSIONS.values()]
     return {
         "protocol": PROTOCOL,
+        "analysis_version": ANALYSIS_VERSION,
         "authority": "offline-derived",
         "renderer_admission": False,
         "shader_compilation": False,
@@ -237,7 +411,7 @@ def main(argv: list[str] | None = None) -> int:
             output = args.output
             _validate_output(output, args.root)
             output.parent.mkdir(parents=True, exist_ok=True)
-            output.write_text(encoded, encoding="utf-8")
+            output.write_text(encoded, encoding="utf-8", newline="\n")
         else:
             print(encoded, end="")
     except (OSError, UnrealPreflightError) as exc:
