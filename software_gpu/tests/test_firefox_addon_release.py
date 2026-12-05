@@ -29,7 +29,7 @@ class FirefoxReleaseTests(unittest.TestCase):
         """Real source bytes with explicit synthetic source attestation for unit admission."""
         xpi = directory / f"are-softwaregpu-diagnostics-{VERSION}-unsigned.xpi"
         receipt = package.build_package(ROOT / "clients/firefox-addon", xpi, VERSION)
-        sources = package.read_entries(ROOT, package.SOURCE_FILES)
+        sources = package.read_entries(ROOT, package.SOURCE_FILES, allow_empty=True)
         sources["clients/firefox-addon/manifest.json"] = package.runtime_entries(ROOT / "clients/firefox-addon", VERSION)["manifest.json"]
         receipt["sourceArchive"] = package.write_archive(sources, directory / f"are-softwaregpu-diagnostics-{VERSION}-source.zip")
         receipt["sourceFiles"] = [{"path": name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
@@ -64,11 +64,17 @@ class FirefoxReleaseTests(unittest.TestCase):
                     helper.verify_unsigned_package(root, VERSION, SHA)
 
     def test_amo_configuration_preserves_custom_license_and_project_links(self):
-        metadata = self.helper().amo_metadata()
+        metadata = self.helper().amo_metadata(SHA)
         self.assertNotIn("license", metadata["version"])
         self.assertEqual(metadata["version"]["custom_license"]["text"]["en-US"], (ROOT / "LICENSE.md").read_text())
         self.assertIn("arelogic.space", metadata["homepage"]["en-US"])
         self.assertIn("OuroborosCollective/ARE-SOFTWAREGPU-ENGINE", metadata["support_url"]["en-US"])
+        self.assertIn("CPU", metadata["summary"]["en-US"])
+        self.assertIn("Linux", metadata["description"]["en-US"])
+        self.assertIn("nativeMessaging", metadata["version"]["approval_notes"])
+        self.assertIn("Connect & allow local rendering", metadata["version"]["approval_notes"])
+        self.assertIn("Browser diagnostics", metadata["version"]["approval_notes"])
+        self.assertIn("/tree/" + SHA, metadata["version"]["approval_notes"])
 
     def test_amo_presence_requires_both_credentials_and_reports_only_booleans(self):
         presence = self.helper().credential_presence
@@ -104,6 +110,34 @@ class FirefoxReleaseTests(unittest.TestCase):
                 archive.writestr("extra-script.js", b"unreviewed runtime")
             with self.assertRaises(ValueError):
                 helper.verify_signed_payload(unsigned, signed)
+
+    def test_manifest_lf_normalization_is_not_an_exception_to_signed_payload_equality(self):
+        helper = self.helper()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            receipt = self.fixture(root)
+            original = helper.archive_entries(root / receipt["package"]["name"])
+            canonical = json.dumps(json.loads(original["manifest.json"]), indent=2).encode("utf-8")
+            for label, unsigned_manifest, signed_manifest in (
+                    ("legacy-final-lf-removed", canonical + b"\n", canonical),
+                    ("new-final-lf-added", canonical, canonical + b"\n")):
+                with self.subTest(case=label):
+                    unsigned = root / (label + "-unsigned.xpi")
+                    signed = root / (label + "-synthetic-signed.xpi")
+                    package.write_archive({**original, "manifest.json": unsigned_manifest}, unsigned)
+                    # Explicit synthetic signature marker exercises only the container gate.
+                    package.write_archive({**original, "manifest.json": signed_manifest,
+                        "META-INF/mozilla.rsa": b"unit test; not a certificate"}, signed)
+                    self.assertEqual(json.loads(unsigned_manifest), json.loads(signed_manifest))
+                    with self.assertRaisesRegex(ValueError, "AMO_SIGNED_RUNTIME_CHANGED"):
+                        helper.verify_signed_payload(unsigned, signed)
+
+    def test_runtime_archive_admission_still_rejects_empty_entries(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            archive = Path(temporary) / "empty-runtime.xpi"
+            package.write_archive({"background.js": b""}, archive)
+            with self.assertRaisesRegex(ValueError, "FIREFOX_ARCHIVE_UNSAFE_ENTRY"):
+                self.helper().archive_entries(archive)
 
     def test_public_file_does_not_override_a_private_or_disabled_listing(self):
         helper = self.helper()

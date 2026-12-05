@@ -35,7 +35,7 @@ AMO_API = "https://addons.mozilla.org/api/v5/"
 MAX_ARCHIVE = 8 * 1024 * 1024
 
 
-def archive_entries(path):
+def archive_entries(path, *, allow_empty=False):
     """Read bounded regular entries, never extract untrusted archive paths."""
     if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= MAX_ARCHIVE:
         raise ValueError("FIREFOX_ARCHIVE_INVALID")
@@ -49,7 +49,7 @@ def archive_entries(path):
                     or any(part in ("", ".", "..") for part in name.split("/"))
                     or name in result or info.is_dir()
                     or stat.S_IFMT(info.external_attr >> 16) not in (0, stat.S_IFREG)
-                    or not 0 < info.file_size <= 1024 * 1024):
+                    or not (0 if allow_empty else 1) <= info.file_size <= 1024 * 1024):
                 raise ValueError("FIREFOX_ARCHIVE_UNSAFE_ENTRY")
             result[name] = archive.read(info)
             if sum(map(len, result.values())) > MAX_ARCHIVE:
@@ -84,7 +84,7 @@ def verify_unsigned_package(directory, version, sha):
             or receipt.get("source_sha") != sha or receipt.get("extension_id") != ADDON_ID):
         raise ValueError("FIREFOX_PACKAGE_IDENTITY_MISMATCH")
     runtime = package.runtime_entries(ROOT / "clients/firefox-addon", version)
-    sources = package.read_entries(ROOT, package.SOURCE_FILES)
+    sources = package.read_entries(ROOT, package.SOURCE_FILES, allow_empty=True)
     sources["clients/firefox-addon/manifest.json"] = runtime["manifest.json"]
     for key, name, expected, inventory in (
         ("package", unsigned_names(version)[0], runtime, "files"),
@@ -92,7 +92,7 @@ def verify_unsigned_package(directory, version, sha):
     ):
         record = receipt.get(key, {})
         path = directory / name
-        entries = archive_entries(path)
+        entries = archive_entries(path, allow_empty=key == "sourceArchive")
         if (record != {"name": name, "bytes": path.stat().st_size, "sha256": platform.digest(path)}
                 or entries != expected or receipt.get(inventory) != file_records(expected)):
             raise ValueError("FIREFOX_PACKAGE_BYTES_MISMATCH: " + key)
@@ -112,7 +112,7 @@ def stage_runtime(directory, version, sha, stage):
     receipt = verify_unsigned_package(directory, version, sha)
     stage.mkdir(parents=True, exist_ok=False)
     for name, data in archive_entries(directory / receipt["package"]["name"]).items():
-        # Admission has already constrained these to the ten flat runtime names.
+        # Admission has already constrained these to the explicit flat runtime names.
         write_once(stage / name, data)
     return receipt
 
@@ -141,12 +141,22 @@ def credential_presence(environment):
             for name in ("AMO_JWT_ISSUER", "AMO_JWT_SECRET")}
 
 
-def amo_metadata():
+def amo_metadata(source_sha):
+    if not isinstance(source_sha, str) or re.fullmatch(r"[0-9a-f]{40}", source_sha) is None:
+        raise ValueError("FIREFOX_SOURCE_SHA_INVALID")
+    source_url = f"https://github.com/{REPOSITORY}/tree/{source_sha}"
     return {
         "default_locale": "en-US",
         "name": {"en-US": "ARE SoftwareGPU Diagnostics"},
-        "summary": {"en-US": "Test local WebGL and WebGPU rendering, verify every returned pixel, and save a private graphics report."},
-        "description": {"en-US": "Local WebGL/WebGPU shader, drawing and complete pixel readback checks. Results stay in this browser and can be saved as JSON. No website permissions, analytics or diagnostic network requests. This diagnostic companion does not install a native GPU driver or provide a missing browser graphics API. Source: https://github.com/OuroborosCollective/ARE-SOFTWAREGPU-ENGINE"},
+        "summary": {"en-US": "Render local 3D meshes through the optional ARE CPU companion, verify returned pixels, and inspect browser graphics."},
+        "description": {"en-US": (
+            "ARE CPU Render Studio sends numeric mesh geometry, camera and render parameters to the separately built local ARE companion after the user selects Connect & allow local rendering. "
+            "The existing ARE C++ rasterizer computes bounded CPU images; the extension verifies the returned pixels and reads back its canvas before PNG or JSON export. "
+            "The native companion is a Linux desktop preview and requires the optional nativeMessaging permission. "
+            "It does not replace Firefox's WebGPU adapter or install a system GPU driver. "
+            "Browser diagnostics retains the separate WebGL/WebGPU checks without a companion. "
+            "No browsing history, analytics or diagnostic network requests. Selected numeric geometry is transferred only to the local companion while connected; exported evidence includes that geometry and image. "
+            "Source: " + source_url)},
         "homepage": {"en-US": "https://arelogic.space/projects/are-softwaregpu-engine/"},
         "support_url": {"en-US": f"https://github.com/{REPOSITORY}/issues"},
         "categories": {"firefox": ["web-development"]},
@@ -154,7 +164,19 @@ def amo_metadata():
             "compatibility": ["firefox"],
             "custom_license": {"name": {"en-US": "PolyForm Noncommercial License 1.0.0"},
                                "text": {"en-US": (ROOT / "LICENSE.md").read_text(encoding="utf-8")}},
-            "approval_notes": "Readable original source, no generated JavaScript dependencies. The source ZIP reproduces the XPI with Python tools/package_firefox_addon.py --version <manifest version> --output-dir <new directory>. Reviewer instructions: docs/firefox-addon-amo-listing.md. Open the toolbar action, Run graphics checks, then Save results as JSON. An unavailable WebGPU adapter is reported as unavailable. Author: Thomas Markgraf (pseudonym: OuroborosCollective).",
+            "approval_notes": (
+                "Readable original add-on source, no bundled JavaScript dependencies. The source ZIP includes the complete separate companion source closure and build instructions in docs/firefox-addon-amo-listing.md. "
+                "Rebuild the XPI using Python tools/package_firefox_addon.py --version <manifest version> --output-dir <new directory>. "
+                "The tracked development version is staged without changing Git source files. "
+                "Open the toolbar action to ARE CPU Render Studio. Connect & allow local rendering requests optional nativeMessaging after the visible local-transfer disclosure. "
+                "Without a companion, the UI must remain unavailable with export disabled. Native rendering requires a separately built and registered Linux companion; the XPI contains no native executable. "
+                "Use the documented local review Git recipe for an extracted source ZIP, or the exact canonical checkout at " + source_url + ". "
+                "A review-initialized Git commit is a new local identity, not an assertion of the canonical commit. "
+                "Check the models, bounded OBJ import, camera changes, pixel readback, PNG/JSON exports and evidence invalidation on errors or disconnect. "
+                "The numeric render transfer is local-only and explicitly disclosed; no analytics or diagnostic network transmission is implemented. "
+                "Select Browser diagnostics for the independent WebGL/WebGPU checks. An unavailable WebGPU adapter is reported as unavailable. "
+                "Native evidence is Linux CPU rendering only, not Android/Windows native validation, a WebGPU adapter or an OS graphics driver. "
+                "Author: Thomas Markgraf (pseudonym: OuroborosCollective)."),
         },
     }
 
@@ -243,7 +265,7 @@ def sign_with_amo(directory, stage, version, sha, web_ext):
     payload = amo_version(version, os.environ)
     if payload is None:
         metadata = directory / "amo-metadata.json"
-        write_once(metadata, (json.dumps(amo_metadata(), indent=2) + "\n").encode())
+        write_once(metadata, (json.dumps(amo_metadata(sha), indent=2) + "\n").encode())
         environment = {**{key: value for key, value in os.environ.items() if not key.startswith("WEB_EXT_")},
                        "WEB_EXT_API_KEY": os.environ["AMO_JWT_ISSUER"],
                        "WEB_EXT_API_SECRET": os.environ["AMO_JWT_SECRET"]}

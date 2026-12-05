@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
+from importlib.metadata import distribution
 import importlib.util
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -25,6 +28,81 @@ def load_host(path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def collect_license_sources(project_root, numpy_distribution, bundled_libraries):
+    """Admit exact installed terms before making a runnable staged companion.
+
+    The distribution's recorded files identify its license material. The bundled
+    Linux libraries additionally require their wheel-license sections; absence
+    is a build error, not permission to relabel them with the NumPy license.
+    """
+    result = {}
+
+    def read_license(path):
+        path = Path(path)
+        if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 2 * 1024**2:
+            raise ValueError("NATIVE_HOST_LICENSE_FILE_MISSING_OR_INVALID:" + path.name)
+        data = path.read_bytes()
+        try:
+            data.decode("utf-8")
+        except UnicodeError as error:
+            raise ValueError("NATIVE_HOST_LICENSE_ENCODING:" + path.name) from error
+        return data
+
+    for name in ("LICENSE.md", "NOTICE"):
+        result["licenses/are/" + name] = read_license(project_root / name)
+    if b"Required Notice:" not in result["licenses/are/NOTICE"]:
+        raise ValueError("NATIVE_HOST_REQUIRED_NOTICE_MISSING")
+    # Distribution.files filters out missing paths on current Python, which
+    # would silently hide a deleted license. Read the wheel's complete RECORD.
+    raw_record = numpy_distribution.read_text("RECORD")
+    if not raw_record or len(raw_record) > 2 * 1024**2:
+        raise ValueError("NUMPY_DISTRIBUTION_LICENSE_RECORDS_MISSING")
+    records = [row[0] for row in csv.reader(raw_record.splitlines()) if row]
+    if not records or len(records) > 20000 or len(records) != len(set(records)):
+        raise ValueError("NUMPY_DISTRIBUTION_LICENSE_RECORDS_INVALID")
+    primary = False
+    included = []
+    for recorded in sorted(records, key=str):
+        name = str(recorded)
+        path = PurePosixPath(name)
+        if (path.is_absolute() or ".." in path.parts or "\\" in name
+                or str(path) != name):
+            # Some RECORDs contain unrelated relative script paths. They cannot
+            # become license input or an output path.
+            if re.match(r"(?i)^(licen[cs]es?|copying|notice)(?:[._-].*)?$", path.name):
+                raise ValueError("NUMPY_LICENSE_PATH_INVALID")
+            continue
+        is_terms = (any(part.lower() == "licenses" for part in path.parts)
+                    or re.match(r"(?i)^(licen[cs]es?|copying|notice)(?:[._-].*)?$", path.name))
+        if not is_terms:
+            continue
+        data = read_license(numpy_distribution.locate_file(recorded))
+        result["licenses/numpy/" + name] = data
+        included.append(name)
+        if any(part.endswith(".dist-info") for part in path.parts):
+            primary = True
+    if not primary:
+        raise ValueError("NUMPY_DISTRIBUTION_PRIMARY_LICENSE_MISSING")
+    for declared in numpy_distribution.metadata.get_all("License-File", []):
+        if not any(name.endswith("/" + declared) for name in included):
+            raise ValueError("NUMPY_DECLARED_LICENSE_MISSING:" + declared)
+    combined = " ".join(b"\n".join(result[name] for name in sorted(result)
+                                   if name.startswith("licenses/numpy/")).decode("utf-8").lower().split())
+    for filename in bundled_libraries:
+        lowered = filename.lower()
+        if "openblas" in lowered:
+            markers = ("name: openblas", "name: lapack")
+        elif "gfortran" in lowered:
+            markers = ("name: gcc runtime library", "gcc runtime library exception")
+        elif "quadmath" in lowered:
+            markers = ("name: libquadmath", "gnu lesser general public license")
+        else:
+            raise ValueError("NUMPY_BUNDLED_LIBRARY_LICENSE_UNSUPPORTED:" + filename)
+        if not all(marker in combined for marker in markers):
+            raise ValueError("NUMPY_BUNDLED_LIBRARY_TERMS_MISSING:" + filename)
+    return result
 
 
 def build(output):
@@ -57,14 +135,20 @@ def build(output):
     host.install_project_imports(output / "snapshot", source_data)
     from software_gpu.drivers.native_bridge import build_driver_bridge
     import numpy as np
+    numpy_root = Path(np.__file__).resolve().parent
+    numpy_metadata = distribution("numpy")
+    if numpy_metadata.version != np.__version__:
+        raise ValueError("NUMPY_DISTRIBUTION_VERSION_MISMATCH")
+    numpy_libs = numpy_root.parent / "numpy.libs"
+    bundled_libraries = sorted(path.name for path in numpy_libs.glob("*") if path.is_file())
+    licenses = collect_license_sources(ROOT, numpy_metadata, bundled_libraries)
     binary, native_receipt = build_driver_bridge(output / "native")
     for name, native_digest in native_receipt["source_sha256"].items():
         if digest(source_data["native/" + name]) != native_digest:
             raise ValueError("Native compile source differs from the pinned snapshot.")
-    numpy_root = Path(np.__file__).resolve().parent
     dependencies = [numpy_root]
-    if (numpy_root.parent / "numpy.libs").is_dir():
-        dependencies.append(numpy_root.parent / "numpy.libs")
+    if numpy_libs.is_dir():
+        dependencies.append(numpy_libs)
     dependency_hashes = {}
     for directory in dependencies:
         for path in sorted(directory.rglob("*")):
@@ -80,6 +164,12 @@ def build(output):
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
             dependency_hashes[relative.as_posix()] = digest(data)
+    license_hashes = {}
+    for name, data in sorted(licenses.items()):
+        destination = output / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(data)
+        license_hashes[name] = digest(data)
     python = Path(sys.executable).resolve()
     receipt = {"schema": host.BUILD_SCHEMA, "source_sha": source_sha, "source_dirty": dirty,
                "source_files_sha256": {name: digest(data) for name, data in sorted(source_data.items())},
@@ -88,6 +178,7 @@ def build(output):
                "dependency_files_sha256": dependency_hashes,
                "dependencies_sha256": digest(json.dumps(dependency_hashes, sort_keys=True,
                                                          separators=(",", ":")).encode("utf-8")),
+               "license_files_sha256": license_hashes,
                "python_sha256": digest(python.read_bytes()), "python_version": platform.python_version(),
                "python_executable": str(python), "numpy_version": np.__version__,
                "platform": platform.platform(), "machine": platform.machine(),
@@ -145,10 +236,15 @@ raise SystemExit(namespace["main"](root, expected, sys.argv[1:]))
         "Review `build-receipt.json`, `staging-receipt.json` and the manifest before installation. "
         "The receipt records the base Git commit and the actual dirty-source hashes. "
         "The local launcher, Python interpreter and system libraries remain trusted; these hashes are not remote attestation.\n\n"
+        "Exact project LICENSE.md/NOTICE and installed NumPy distribution licensing are in `licenses/`; "
+        "their SHA-256 digests are recorded in the build receipt. This includes the installed wheel's "
+        "terms for bundled OpenBLAS/LAPACK and GCC runtime libraries, when present. Retain these files.\n\n"
         "For an explicitly approved per-user installation, copy `space.arelogic.softwaregpu.json` "
         "into `~/.mozilla/native-messaging-hosts/`. Keep this staging directory at its current absolute path. "
         "The manifest permits only `are-softwaregpu-diagnostics@arelogic.space`. "
         "For testing, use a separate HOME and Firefox profile, not a production profile.\n\n"
+        "The launcher uses the build machine's absolute Python interpreter path and the receipt pins that executable. "
+        "This is a local environment-bound build, not a portable binary download. Build it on the target machine.\n\n"
         "The matching development add-on needs the `nativeMessaging` permission. "
         "This device renders bounded indexed 3D meshes through the existing native ARE CPU rasterizer. "
         "It does not replace the operating-system GPU, WebGPU adapter or Vulkan ICD. "
@@ -158,7 +254,8 @@ raise SystemExit(namespace["main"](root, expected, sys.argv[1:]))
     return {"output_dir": str(output), "manifest": str(manifest_path), "launcher": str(output / "run-host"),
             "build_receipt_sha256": receipt_digest, "binary_sha256": receipt["binary_sha256"],
             "source_sha": source_sha, "source_dirty": dirty, "project_files": len(source_data),
-            "dependency_files": len(dependency_hashes), "installation_performed": False}
+            "dependency_files": len(dependency_hashes), "license_files": len(license_hashes),
+            "installation_performed": False}
 
 
 def main():

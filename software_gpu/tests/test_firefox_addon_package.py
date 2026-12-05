@@ -1,4 +1,5 @@
 """Package boundaries, not browser/GPU runtime evidence."""
+import ast
 import json
 from pathlib import Path
 import shutil
@@ -25,7 +26,11 @@ class FirefoxAddonPackageTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             package = output / "are-softwaregpu-diagnostics-1.2.50-unsigned.xpi"
             with zipfile.ZipFile(package) as archive:
-                self.assertEqual(json.loads(archive.read("manifest.json"))["version"], "1.2.50")
+                staged = archive.read("manifest.json")
+                self.assertEqual(json.loads(staged)["version"], "1.2.50")
+                # Mozilla's inspected JSON normalization is indent=2 with no final LF.
+                # This is a local byte-format contract, not a signing observation.
+                self.assertEqual(staged, json.dumps(json.loads(staged), indent=2).encode("utf-8"))
                 self.assertEqual(archive.read("diagnostics.mjs"), (ROOT / "clients/firefox-addon/diagnostics.mjs").read_bytes())
             unpacked = root / "source"
             with zipfile.ZipFile(output / "are-softwaregpu-diagnostics-1.2.50-source.zip") as archive:
@@ -34,10 +39,44 @@ class FirefoxAddonPackageTests(unittest.TestCase):
             subprocess.run([sys.executable, "tools/package_firefox_addon.py", "--version", "1.2.50",
                             "--output-dir", str(rebuilt)], cwd=unpacked, check=True, capture_output=True)
             self.assertEqual(package.read_bytes(), (rebuilt / package.name).read_bytes())
+            self.assertEqual((output / "are-softwaregpu-diagnostics-1.2.50-source.zip").read_bytes(),
+                             (rebuilt / "are-softwaregpu-diagnostics-1.2.50-source.zip").read_bytes())
             receipt = json.loads((output / "package-receipt.json").read_text())
             self.assertFalse(receipt["signed"])
             self.assertEqual(receipt["version"], "1.2.50")
             self.assertEqual(source_manifest.read_bytes(), before)
+
+    def test_source_archive_contains_the_actual_companion_build_inputs(self):
+        tree = ast.parse((ROOT / "software_gpu/firefox_native_host.py").read_text())
+        declarations = [node for node in tree.body if isinstance(node, ast.Assign)
+                        and any(isinstance(name, ast.Name) and name.id == "PROJECT_SOURCES"
+                                for name in node.targets)]
+        self.assertEqual(len(declarations), 1)
+        required = set(ast.literal_eval(declarations[0].value))
+        required.update(("software_gpu/tests/test_firefox_native_host.py",
+                         "software_gpu/tests/test_firefox_native_host_build.py", "LICENSE.md", "NOTICE"))
+        self.assertFalse(required - set(SOURCE_FILES), sorted(required - set(SOURCE_FILES)))
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            result = subprocess.run([sys.executable, "-B", "tools/package_firefox_addon.py",
+                                     "--version", "1.2.50", "--output-dir", str(output)],
+                                    cwd=ROOT, capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with zipfile.ZipFile(output / "are-softwaregpu-diagnostics-1.2.50-source.zip") as archive:
+                for name in required:
+                    self.assertEqual(archive.read(name), (ROOT / name).read_bytes(), name)
+                self.assertEqual(archive.read("software_gpu/graphics/__init__.py"), b"")
+            with zipfile.ZipFile(output / "are-softwaregpu-diagnostics-1.2.50-unsigned.xpi") as archive:
+                self.assertEqual(set(archive.namelist()), set(FILES))
+                self.assertNotIn("software_gpu/firefox_native_host.py", archive.namelist())
+
+    def test_empty_runtime_input_remains_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source"
+            shutil.copytree(ROOT / "clients/firefox-addon", source)
+            (source / "background.js").write_bytes(b"")
+            with self.assertRaisesRegex(ValueError, "ADDON_INPUT_SIZE"):
+                build_package(source, Path(directory) / "bad.xpi")
 
     def test_release_version_refuses_noncanonical_or_unsafe_manifest_values(self):
         for bad in ("v1.2.50", "01.2.50", "1.2", "1.2.50;whoami", "1.2.65536", "1.2.50-rc.1"):
@@ -61,7 +100,7 @@ class FirefoxAddonPackageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source_zip = root / "source.zip"
-            write_archive(read_entries(ROOT, SOURCE_FILES), source_zip)
+            write_archive(read_entries(ROOT, SOURCE_FILES, allow_empty=True), source_zip)
             unpacked = root / "unpacked"
             with zipfile.ZipFile(source_zip) as archive:
                 archive.extractall(unpacked)

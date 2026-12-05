@@ -131,6 +131,14 @@ Jeder zugelassene Auftrag startet einen eigenen überwachten Worker mit
 Diese Grenzen sind Zulassungs- und Abbruchbedingungen, keine Zusage einer
 interaktiven Bildrate. Im Renderpfad wird nicht erneut kompiliert.
 
+Neben **Connect & allow local rendering** steht sichtbar, welche Daten an den
+installierten lokalen Host gehen: numerische Geometrie und Farben, Kamera,
+Bildgröße und Framenummer. Der Klick erlaubt diese lokale Übertragung während
+der Verbindung; Änderungen an Modell und Ansicht erzeugen weitere Aufträge.
+**Disconnect** beendet die Übertragung. Die Aufträge bleiben im Arbeitsspeicher;
+ein PNG- oder Evidence-Export ist eine gesondert ausgelöste lokale Datei.
+Browserdiagnosen bleiben ohne diese Verbindung verfügbar.
+
 Die Erweiterung fordert die optionale `nativeMessaging`-Berechtigung beim
 betreffenden Benutzerklick an. Ablehnung bleibt ein nicht verfügbarer Gerätepfad.
 Die Anfrage benötigt eine Benutzeraktion; die Berechtigung muss vorher im
@@ -236,11 +244,26 @@ Das Ergebnis ist ein bereitgestelltes Hostverzeichnis. Es enthält den
 ausführbaren Launcher `run-host`, das Manifest
 `space.arelogic.softwaregpu.json`, einen Quellsnapshot, die native Bibliothek
 mit Buildnachweis und die benötigten NumPy-Dateien. Die Build-Receipts binden die
-konkreten Dateien. Die vom Build erzeugten Installationshinweise beschreiben die
+konkreten Dateien. Unter `licenses/` liegen außerdem die unveränderten
+Projektbedingungen mit Required Notice sowie sämtliche installierten
+NumPy-Lizenzdateien, einschließlich der vorhandenen Bedingungen für gebündelte
+OpenBLAS-/LAPACK- und GCC-Laufzeitbibliotheken. Der Build verweigert ein
+bereitgestelltes Ergebnis, wenn erforderliche Lizenzdateien oder die zu den
+gebündelten Bibliotheken gehörenden Lizenzabschnitte fehlen.
+Die vom Build erzeugten Installationshinweise beschreiben die
 Registrierung; der Build registriert den Host nicht automatisch bei Firefox.
 Der Build kopiert die benutzten NumPy-Dateien und hält den absoluten
 Interpreterpfad fest. Das Ergebnis ist damit ein lokaler, an diese Umgebung
 gebundener Build und kein universell portables Distributionspaket.
+
+Der Builder benötigt Git-Metadaten. Für einen Release-Nachweis wird ein sauberer
+Checkout des exakt angegebenen öffentlichen Commits verwendet. Wer stattdessen
+das vollständige Reviewer-Quell-ZIP entpackt, initialisiert darin gemäß den
+[Reviewer-Anweisungen](firefox-addon-amo-listing.md) ein eigenes lokales
+Git-Repository. Dessen Build-Receipt nennt bewusst den neuen lokalen
+Review-Commit. Dieser SHA ist nicht die kanonische Release-Revision; die
+Quell-Dateihashes bleiben mit dem Release-Nachweis vergleichbar. Ein fehlender
+Git-Ursprung wird nicht durch einen erfundenen Commit ersetzt.
 
 Unter Linux sucht Firefox benutzerspezifische Native-Manifeste unter
 `~/.mozilla/native-messaging-hosts/`. Erst eine bewusst vorgenommene Registrierung
