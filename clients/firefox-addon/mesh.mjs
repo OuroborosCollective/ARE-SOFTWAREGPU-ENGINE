@@ -23,8 +23,8 @@ export function normalizeMesh(mesh) {
   }
   const span = Math.max(...high.map((x, i) => x - low[i]));
   if (!(span > 1e-12)) throw new Error("The model has no measurable extent.");
-  const center = low.map((x, i) => (x + high[i]) / 2);
-  const positions = mesh.positions.map(p => p.map((x, i) => (x - center[i]) * 2 / span));
+  // Subtract the lower bound first: a rounded midpoint can equal an endpoint.
+  const positions = mesh.positions.map(p => p.map((x, i) => 2 * ((x - low[i]) / span) - ((high[i] - low[i]) / span)));
   let colors;
   if (mesh.colors !== undefined) {
     if (!Array.isArray(mesh.colors) || mesh.colors.length !== positions.length ||

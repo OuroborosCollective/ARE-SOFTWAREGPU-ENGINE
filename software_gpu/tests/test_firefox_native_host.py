@@ -11,12 +11,15 @@ import io
 import json
 import os
 from pathlib import Path
+import select
 import shlex
 import shutil
+import signal
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -79,7 +82,7 @@ class RealNativeHostTests(unittest.TestCase):
         stream, replies = io.BytesIO(completed.stdout), []
         while True:
             result = HOST.read_message(stream, HOST.MAX_RESPONSE)
-            if result is None:
+            if result is HOST.END_OF_STREAM:
                 break
             replies.append(result)
         return completed, replies
@@ -178,6 +181,100 @@ class RealNativeHostTests(unittest.TestCase):
         self.assertEqual(process.returncode, 0, stderr)
         self.assertTrue(reply["ok"], reply)
         self.assertGreater(reply["receipt"]["shaded_samples"], 0)
+
+    def test_framed_null_is_rejected_without_dropping_the_next_request(self):
+        completed, replies = self.transact([None, request(request_id=2)])
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(len(replies), 2)
+        self.assertEqual(replies[0]["error"]["code"], "REQUEST_FIELDS")
+        self.assertIsNone(replies[0]["id"])
+        self.assertTrue(replies[1]["ok"], replies[1])
+        self.assertEqual(replies[1]["id"], 2)
+        self.assertEqual(replies[1]["device"]["kind"], "cpu-software")
+
+    def test_real_worker_failures_preserve_port_and_next_native_render(self):
+        """OS fault injection only; real host, timeout, workers and CPU draws.
+
+        The first worker is stopped until the unchanged production wall timeout
+        kills/reaps it. Seven later workers receive SIGKILL. Successful real
+        cube renders between failures must not require reconnecting the port.
+        """
+        process = subprocess.Popen(self.command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, bufsize=0)
+
+        def worker_pids():
+            # PPid is also available on procfs mounts that omit task/children.
+            result = []
+            for entry in Path("/proc").iterdir():
+                if not entry.name.isdigit():
+                    continue
+                try:
+                    status = (entry / "status").read_text()
+                except (FileNotFoundError, ProcessLookupError, PermissionError):
+                    continue
+                if f"PPid:\t{process.pid}\n" in status:
+                    result.append(int(entry.name))
+            return result
+
+        def send(value):
+            try:
+                process.stdin.write(framed(value))
+                process.stdin.flush()
+            except BrokenPipeError:
+                self.fail("Valid worker failures closed the native messaging port.")
+
+        def receive():
+            ready, _, _ = select.select([process.stdout], [], [], HOST.WORKER_TIMEOUT + 8)
+            self.assertTrue(ready, "Native host did not produce a bounded response.")
+            response = HOST.read_message(process.stdout, HOST.MAX_RESPONSE)
+            self.assertIsInstance(response, dict, "Native host closed the port unexpectedly.")
+            return response
+
+        try:
+            previous_rgba = None
+            for index in range(8):
+                send(request(cube_job(), index * 2 + 1))
+                deadline = time.monotonic() + 5
+                child = None
+                while time.monotonic() < deadline:
+                    pids = worker_pids()
+                    if pids:
+                        self.assertEqual(len(pids), 1)
+                        child = int(pids[0])
+                        break
+                    self.assertIsNone(process.poll(), "Native host exited before launching its worker.")
+                    time.sleep(0.002)
+                self.assertIsNotNone(child, "No real worker was started for the admitted request.")
+                os.kill(child, signal.SIGSTOP if index == 0 else signal.SIGKILL)
+                failure = receive()
+                self.assertEqual(failure["id"], index * 2 + 1)
+                self.assertFalse(failure["ok"])
+                self.assertEqual(failure["error"]["code"],
+                                 "NATIVE_TIMEOUT" if index == 0 else "NATIVE_WORKER_FAILED")
+                self.assertFalse(Path(f"/proc/{child}").exists(), "Worker was not reaped.")
+                send(request(cube_job(), index * 2 + 2))
+                recovered = receive()
+                self.assertTrue(recovered["ok"], recovered)
+                self.assertEqual(recovered["id"], index * 2 + 2)
+                self.assertGreater(recovered["receipt"]["shaded_samples"], 0)
+                rgba = recovered["frame"]["rgba_sha256"]
+                if previous_rgba is not None:
+                    self.assertEqual(rgba, previous_rgba)
+                previous_rgba = rgba
+            process.stdin.close()
+            process.stdin = None
+            stdout, stderr = process.communicate(timeout=5)
+            self.assertEqual(process.returncode, 0, stderr)
+            self.assertEqual(stdout, b"")
+        finally:
+            if process.poll() is None:
+                # The host's production SIGTERM handler also reaps an active
+                # worker, including a stopped one, if a test assertion fails.
+                process.terminate()
+                process.communicate(timeout=5)
+            for stream in (process.stdin, process.stdout, process.stderr):
+                if stream is not None:
+                    stream.close()
 
     def test_unknown_fields_and_boolean_numbers_rejected(self):
         for change in (lambda j: j.update(path="/tmp/anything"),

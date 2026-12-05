@@ -111,8 +111,15 @@ el("connect-native").addEventListener("click", async () => {
   catch (error) { connecting = false; buttons(); status(`Native messaging is unavailable: ${error.message}`, true); return; }
   buttons();
   try {
-    if (!await permission) throw new Error("Native program permission was not granted.");
+    const granted = await permission;
     if (attempt !== connectionAttempt) return;
+    if (!granted) {
+      connected = false; clearEvidence();
+      el("device-status").textContent = "Permission required";
+      el("device-status").dataset.state = "error";
+      status('Native program permission was not granted. To connect, click “Connect & allow local rendering” again and select “Allow” in Firefox.', true);
+      return;
+    }
     const device = await connection.connect();
     if (attempt !== connectionAttempt) return;
     connected = true;
@@ -147,6 +154,7 @@ function changed() {
 for (const name of ["yaw", "pitch", "distance"]) el(name).addEventListener("input", changed);
 el("resolution").addEventListener("change", changed);
 el("scene").addEventListener("change", () => {
+  importSequence++;
   mesh = scenes[el("scene").value];
   el("model-title").textContent = el("scene").selectedOptions[0].textContent;
   refreshMesh(); changed();

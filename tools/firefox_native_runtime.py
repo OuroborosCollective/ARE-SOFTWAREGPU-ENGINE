@@ -48,38 +48,42 @@ def inspect_ui(client):
         deviceState:e('device-status')?.dataset.state,
         status:e('frame-status')?.textContent,statusState:e('frame-status')?.dataset.state,
         connectDisabled:e('connect-native')?.disabled,renderDisabled:e('render-frame')?.disabled,
-        exportDisabled:e('export-receipt')?.disabled,canvasHidden:e('native-frame')?.hidden,
+        exportDisabled:e('export-receipt')?.disabled,pngExportDisabled:e('export-frame')?.disabled,
+        canvasHidden:e('native-frame')?.hidden,
         report:e('native-report')?.textContent};
     """)
 
 
-def connect_through_ui(client, receipt):
-    """Accept Firefox's real nativeMessaging prompt through its visible button."""
+def connect_through_ui(client, receipt, *, allow=True):
+    """Answer Firefox's real nativeMessaging prompt through its visible button."""
     client.click("#connect-native")
     deadline = time.monotonic() + 25
     prompts = []
+    button_selector = ".popup-notification-" + ("primary" if allow else "secondary") + "-button"
+    receipt["permissionDecision"] = "allow" if allow else "deny"
     while time.monotonic() < deadline:
         client.command("Marionette:SetContext", {"value": "chrome"})
         prompt = client.script("""
           const n=document.getElementById('addon-webext-permissions-notification');
-          const b=n?.button || n?.querySelector('.popup-notification-primary-button');
+          const b=n?.querySelector(arguments[0]);
           return {present:!!n,visible:!!b && b.getBoundingClientRect().width>0,
             disabled:!!b?.disabled,name:n?.getAttribute('name'),
             label:b?.label || b?.textContent || '',html:n?.outerHTML || ''};
-        """)
+        """, [button_selector])
         receipt["lastPermissionPrompt"] = prompt
         if prompt["visible"] and not prompt["disabled"]:
             prompts.append(prompt)
-            if prompt["name"] != "ARE SoftwareGPU Diagnostics" or not re.search(r"allow|add", prompt["label"], re.I):
+            if (prompt["name"] != "ARE SoftwareGPU Diagnostics"
+                    or not re.search(r"allow|add" if allow else r"deny", prompt["label"], re.I)):
                 raise ValueError("Unexpected native permission confirmation button")
             receipt["permissionButton"] = client.script("""
               const n=document.getElementById('addon-webext-permissions-notification');
-              const b=n.button || n.querySelector('.popup-notification-primary-button');
+              const b=n.querySelector(arguments[0]);
               const label=b.label || b.textContent; b.click(); return label;
-            """)
+            """, [button_selector])
         client.command("Marionette:SetContext", {"value": "content"})
         state = inspect_ui(client)
-        if state["deviceState"] in ("connected", "error"):
+        if prompts and state["deviceState"] in ("connected", "error"):
             receipt["permissionPrompts"] = prompts
             receipt["connectionUi"] = state
             return state
@@ -92,7 +96,7 @@ def observed_frame(client, previous_index=None):
     state = inspect_ui(client)
     if state["statusState"] == "error":
         raise RuntimeError(state["status"])
-    if state["exportDisabled"] or state["canvasHidden"]:
+    if state["exportDisabled"] or state["pngExportDisabled"] or state["canvasHidden"]:
         return None
     try:
         report = json.loads(state["report"])
@@ -117,6 +121,44 @@ def select_file(client, path):
     client.command("WebDriver:ElementSendKeys", {
         "id": value["element-6066-11e4-a52e-4f735466cecf"], "text": str(path),
     })
+
+
+def select_file_then_preset(client, path, preset):
+    """Select a real file, then a preset while the production File.text is pending.
+
+    The one-shot listener runs after the UI's existing asynchronous listener in
+    the same change-event dispatch. It does not replace File.text, parseOBJ or
+    the native renderer. The still-populated file input proves the production
+    listener has not reached its finally block; waiting for its clearing then
+    observes both successful reads and parse failures after the newer selection.
+    """
+    client.script("""
+      const input=document.getElementById('obj-file'), preset=arguments[0];
+      delete input.dataset.presetRace;
+      input.addEventListener('change', () => {
+        const scene=document.getElementById('scene');
+        const observed={fileName:input.files[0]?.name,
+          fileInputPopulated:input.value !== '',sceneBefore:scene.value};
+        scene.value=preset;
+        scene.dispatchEvent(new Event('change',{bubbles:true}));
+        observed.selectedPreset=scene.value;
+        input.dataset.presetRace=JSON.stringify(observed);
+      }, {once:true});
+      return true;
+    """, [preset])
+    select_file(client, path)
+    state = wait_for(lambda: client.script("""
+      const input=document.getElementById('obj-file');
+      if (!input.dataset.presetRace || input.value !== '') return null;
+      return {...JSON.parse(input.dataset.presetRace),fileReadSettled:true,
+        sceneAfter:document.getElementById('scene').value,
+        status:document.getElementById('frame-status').textContent,
+        statusState:document.getElementById('frame-status').dataset.state};
+    """), label="real pending OBJ read completion")
+    if (state["fileName"] != path.name or not state["fileInputPopulated"]
+            or state["selectedPreset"] != preset):
+        raise ValueError("The preset was not selected during the real pending file read")
+    return state
 
 
 def verify_observed_frame(observation, host_hashes, host_receipt):
@@ -194,13 +236,14 @@ def host_files(root):
     return result
 
 
-def run_case(root, package, install, host_manifest, *, missing_host=False):
+def run_case(root, package, install, host_manifest, *, missing_host=False, deny_permission=False):
     root.mkdir(mode=0o700)
     profile, home, downloads = root / "profile", root / "browser-home", root / "downloads"
     for path in (profile, home, downloads):
         path.mkdir(mode=0o700)
     receipt = {"schema": "are.firefox-native-runtime.v1", "passed": False,
-               "missingHostCase": missing_host, "packageSha256": sha(package),
+               "missingHostCase": missing_host, "permissionDenialCase": deny_permission,
+               "packageSha256": sha(package),
                "addonVersion": package_version(package), "harnessSha256": sha(__file__),
                "expectedBrowserBuildId": install["expectedBuildId"],
                "scope": "Real desktop Firefox nativeMessaging, native ARE CPU frames, and canvas readback. No AMO approval, Android validation or browser WebGPU adapter claim."}
@@ -282,11 +325,24 @@ def run_case(root, package, install, host_manifest, *, missing_host=False):
             receipt["initialUi"] = initial
             if (not initial["url"].startswith("moz-extension://") or not initial["url"].endswith("/renderer.html")
                     or initial["version"] != "v" + receipt["addonVersion"]
-                    or initial["deviceState"] != "disconnected" or not initial["exportDisabled"]):
+                    or initial["deviceState"] != "disconnected" or not initial["exportDisabled"]
+                    or not initial["pngExportDisabled"]):
                 raise ValueError("Unexpected initial native renderer state")
-            connection = connect_through_ui(client, receipt)
-            if missing_host:
+            connection = connect_through_ui(client, receipt, allow=not deny_permission)
+            if deny_permission:
+                if (connection["deviceState"] != "error" or connection["connectDisabled"]
+                        or not connection["renderDisabled"] or not connection["exportDisabled"]
+                        or not connection["pngExportDisabled"] or not connection["canvasHidden"]
+                        or connection["report"] != "No verified native frame."
+                        or "permission" not in connection["status"].lower()
+                        or "allow" not in connection["status"].lower()
+                        or "install/register" in connection["status"].lower()):
+                    raise ValueError("Permission denial did not offer permission-specific recovery without output")
+                receipt["permissionDeniedWithoutOutput"] = True
+                receipt["permissionRecoveryOffered"] = True
+            elif missing_host:
                 if (connection["deviceState"] != "error" or not connection["exportDisabled"]
+                        or not connection["pngExportDisabled"] or connection["report"] != "No verified native frame."
                         or not connection["canvasHidden"] or "native application" not in connection["status"].lower()):
                     raise ValueError("Missing host was not visibly rejected without fabricated output")
                 receipt["missingHostRejected"] = True
@@ -364,20 +420,40 @@ def run_case(root, package, install, host_manifest, *, missing_host=False):
                                 "exportedPngSha256": sha(png), "screenshotSha256": sha(root / "native-renderer.png")})
                 invalid_obj = fixtures / "invalid-out-of-range-test.obj"
                 invalid_obj.write_text("# Deliberately invalid integration-test geometry.\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 99\n")
+                receipt["pendingObjPresetRaces"] = {}
+                previous = imported_result["frameIndex"]
+                for label, fixture in (("pending-valid-obj-preset", valid_obj), ("pending-invalid-obj-preset", invalid_obj)):
+                    race = select_file_then_preset(client, fixture, "assembly")
+                    receipt["pendingObjPresetRaces"][label] = {"fixtureSha256": sha(fixture), "observed": race}
+                    if race["sceneAfter"] != "assembly" or race["statusState"] == "error":
+                        raise ValueError("A pending OBJ result replaced or cleared the newer preset: " + label)
+                    preset_frame, preset_result = capture(label, previous)
+                    if (json.loads(preset_frame["report"]["request"]["payload"])["mesh"]
+                            != json.loads(small["report"]["request"]["payload"])["mesh"]
+                            or preset_result["rgbaSha256"] != small_result["rgbaSha256"]):
+                        raise ValueError("Pending OBJ read changed the newer preset's actual native frame")
+                    receipt["pendingObjPresetRaces"][label]["nativePresetPreserved"] = True
+                    previous = preset_result["frameIndex"]
                 select_file(client, invalid_obj)
                 invalid_state = wait_for(lambda: (state if (state := inspect_ui(client))["statusState"] == "error" else None),
                                          label="invalid OBJ rejection")
                 if ("Model was not loaded:" not in invalid_state["status"] or not invalid_state["exportDisabled"]
-                        or not invalid_state["canvasHidden"] or invalid_state["report"] != "No verified native frame."):
+                        or not invalid_state["pngExportDisabled"] or not invalid_state["canvasHidden"]
+                        or invalid_state["report"] != "No verified native frame."):
                     raise ValueError("Invalid OBJ retained stale native evidence or was not visibly rejected")
                 receipt["invalidObj"] = {"fixtureSha256": sha(invalid_obj), "ui": invalid_state,
                                          "rejected": True, "invalidatedEvidence": True}
+                client.click("#render-frame")
+                restored, restored_result = capture("restored-before-disconnect", previous)
+                receipt["beforeDisconnect"] = {"ui": restored["ui"], "frame": restored_result}
                 client.click("#disconnect-native")
                 disconnected = inspect_ui(client)
                 if (disconnected["deviceState"] != "disconnected" or not disconnected["exportDisabled"]
-                        or not disconnected["canvasHidden"]):
+                        or not disconnected["pngExportDisabled"] or not disconnected["canvasHidden"]
+                        or disconnected["report"] != "No verified native frame."):
                     raise ValueError("Disconnect retained usable stale evidence")
                 receipt["disconnectInvalidatedEvidence"] = True
+                receipt["afterDisconnect"] = disconnected
                 client.click("#open-diagnostics")
                 wait_for(lambda: client.script("return !!document.getElementById('run');"), label="existing diagnostics link")
                 receipt["existingDiagnosticsReachable"] = True
@@ -435,13 +511,14 @@ def main():
     package, host = args.package.resolve(strict=True), args.host_manifest.resolve(strict=True)
     install = json.loads(args.install_receipt.read_text())
     results = {}
-    for name, missing in (("missing-host", True), ("native-render", False)):
+    for name, missing, denied in (("permission-denied", False, True), ("missing-host", True, False),
+                                  ("native-render", False, False)):
         try:
-            receipt = run_case(root / name, package, install, host, missing_host=missing)
+            receipt = run_case(root / name, package, install, host, missing_host=missing, deny_permission=denied)
         except Exception as error:
             # Installation/preflight checks also retain an explicit failed receipt.
             receipt = {"schema": "are.firefox-native-runtime.v1", "passed": False,
-                       "missingHostCase": missing, "phase": "case-did-not-return",
+                       "missingHostCase": missing, "permissionDenialCase": denied, "phase": "case-did-not-return",
                        "error": {"type": type(error).__name__, "message": str(error)},
                        "scope": "No successful browser runtime assertion; the case failed before returning."}
             (root / name).mkdir(mode=0o700, exist_ok=True)

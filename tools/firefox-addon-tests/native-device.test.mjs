@@ -38,6 +38,18 @@ test("source identity cannot be absent, malformed, or substituted", async () => 
   await assert.rejects(verifyNativeFrame(f.response,f.request,f.device), /SOURCE_FILES_CHANGED/);
 });
 
+for (const [field, error] of [["binary_sha256", /MISSING_NATIVE_BINARY_IDENTITY/],
+                            ["source_sha", /MISSING_SOURCE_IDENTITY/]]) {
+  test(`synthetic ${field} rejects arrays that coerce to valid digest strings`, async () => {
+    const {device} = await fixture();
+    assert.equal(checkedDevice(device), device);
+    for (const value of [[device[field]], [[device[field]]]]) {
+      assert.equal(String(value), device[field]);
+      assert.throws(() => checkedDevice({...device, [field]:value}), error, field);
+    }
+  });
+}
+
 test("wrong IDs, job hashes, image hashes, dimensions and native identities are rejected", async () => {
   const mutations = [
     r => {r.id++;}, r => {r.frame.frame_index++;}, r => {r.frame.width=256;},
@@ -77,7 +89,7 @@ test("requests preserve exact payload bytes and refuse nonfinite or overbudget d
   assert.throws(() => checkedEnvelope({schema:SCHEMA,id:1,ok:"true"},1), /ENVELOPE/);
 });
 
-// Transport doubles below exercise promise ordering only. Native browser/process
+// Transport doubles below exercise connection state and promise ordering only. Native browser/process
 // integration is covered separately by firefox_native_runtime.py.
 function transportDouble() {
   const messages = [], disconnects = [];
@@ -85,6 +97,16 @@ function transportDouble() {
     postMessage(message){this.sent.push(message);}, disconnect(){},
     receive(message){for(const fn of messages) fn(message);}, close(){for(const fn of disconnects) fn();} };
 }
+test("a synthetic describe with a coerced identity never establishes a connection", async () => {
+  for (const field of ["binary_sha256", "source_sha"]) {
+    const f = await fixture(), port = transportDouble();
+    const connection = new NativeDeviceConnection({connectNative:()=>port});
+    const ready = connection.connect();
+    port.receive({schema:SCHEMA,id:port.sent[0].id,ok:true,device:{...f.device,[field]:[f.device[field]]}});
+    await assert.rejects(ready, /MISSING_(NATIVE_BINARY|SOURCE)_IDENTITY/);
+    assert.equal(connection.port, null); assert.equal(connection.device, null);
+  }
+});
 test("a describe reply followed by disconnect cannot resurrect a dead device", async () => {
   const f=await fixture(), port=transportDouble();
   const connection=new NativeDeviceConnection({connectNative:()=>port});

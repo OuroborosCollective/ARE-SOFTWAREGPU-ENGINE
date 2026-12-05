@@ -20,6 +20,17 @@ test("OBJ parses negative indices and normal/texture index syntax without loadin
   assert.deepEqual(mesh.positions, [[-1,-.5,-.25],[1,-.5,-.25],[0,.5,.25]]);
 });
 
+test("nearby large OBJ coordinates preserve centered bounds and valid generated colors", () => {
+  // Generated numeric fixture: adjacent representable Y values lose their midpoint.
+  const low = 65536, high = 65536.00000000001, span = high - low;
+  const mesh = parseOBJ(`v 0 ${low} 0\nv ${span / 2} ${low} 0\nv 0 ${high} ${span / 4}\nf 1 2 3\n`);
+  const atOrigin = normalizeMesh({positions:[[0,0,0],[span / 2,0,0],[0,span,span / 4]],triangles:[[0,1,2]]});
+  assert.deepEqual(mesh.positions, [[-.5,-1,-.25],[.5,-1,-.25],[-.5,1,.25]]);
+  assert.deepEqual(mesh, atOrigin);
+  assert(mesh.positions.every(p => p.every(x => Number.isFinite(x) && Math.abs(x) <= 1)));
+  assert(mesh.colors.every(c => c.every(x => Number.isFinite(x) && x >= 0 && x <= 1)));
+});
+
 test("OBJ rejects malformed, nonfinite, unavailable, oversized and unsupported geometry", () => {
   const prefix = "v 0 0 0\nv 1 0 0\nv 0 1 0\n";
   for (const face of ["f 0 2 3", "f 1 2 4", "f -4 2 3", "f 1 2 3 1", "f 1x 2 3", "f 1/0 2 3", "f 1 2", "curv 1 2 3"]) {

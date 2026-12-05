@@ -33,6 +33,7 @@ MAX_TRIANGLES = 8192
 MAX_OUTER_WORK = 128 * 1024 * 1024
 MAX_CANDIDATES = 16 * 1024 * 1024
 WORKER_TIMEOUT = 12
+END_OF_STREAM = object()
 PROJECT_SOURCES = (
     "software_gpu/firefox_native_host.py",
     "software_gpu/drivers/__init__.py",
@@ -207,7 +208,7 @@ def read_exact(stream, count, *, clean_eof=False):
 def read_message(stream, maximum=MAX_REQUEST):
     header = read_exact(stream, 4, clean_eof=True)
     if header is None:
-        return None
+        return END_OF_STREAM
     count = struct.unpack("=I", header)[0]
     if not 1 <= count <= maximum:
         fail("FRAME_SIZE", "Native message size is outside the accepted range.")
@@ -543,12 +544,11 @@ def main(root, expected_receipt, argv):
         request_id = None
         try:
             request = read_message(sys.stdin.buffer)
-            if request is None:
+            if request is END_OF_STREAM:
                 return 0
             if type(request) is dict and type(request.get("id")) is int and 1 <= request["id"] < 2**31:
                 request_id = request["id"]
             validate_request(request)
-            response = run_worker(root, request)
         except HostError as error:
             response = error_response(request_id, error)
             invalid += 1
@@ -556,5 +556,11 @@ def main(root, expected_receipt, argv):
             if invalid >= 8 or error.code in ("FRAME_SIZE", "FRAME_TRUNCATED"):
                 return 1
             continue
+        # A failed admitted worker is not malformed browser input. Its own
+        # timeout/kill/reap and resource limits remain enforced by run_worker.
+        try:
+            response = run_worker(root, request)
+        except HostError as error:
+            response = error_response(request_id, error)
         write_message(sys.stdout.buffer, response)
 

@@ -95,7 +95,7 @@ class NativeHostBuildLicenseTests(unittest.TestCase):
         primary = site / self.primary_relative
         primary.write_text(primary.read_text().split("\n----\n", 1)[0])
         with self.assertRaisesRegex(ValueError, "NUMPY_BUNDLED_LIBRARY_TERMS_MISSING"):
-            BUILDER.collect_license_sources(ROOT, metadata, self.bundled)
+            BUILDER.collect_license_sources(ROOT, metadata, ["libopenblas64_.so"])
 
     def test_missing_component_license_is_not_hidden_by_metadata_filtering(self):
         site, metadata = self.metadata_copy("missing-component")

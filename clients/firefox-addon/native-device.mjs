@@ -23,11 +23,11 @@ export function checkedEnvelope(message, id) {
 }
 export function checkedDevice(device) {
   require(device && device.kind === "cpu-software" && device.backend === "are-native-cpp", "UNSUPPORTED_NATIVE_DEVICE");
-  require(SHA.test(device.binary_sha256), "MISSING_NATIVE_BINARY_IDENTITY");
+  require(typeof device.binary_sha256 === "string" && SHA.test(device.binary_sha256), "MISSING_NATIVE_BINARY_IDENTITY");
   require(typeof device.build_receipt_sha256 === "string" && SHA.test(device.build_receipt_sha256) &&
     typeof device.dependencies_sha256 === "string" && SHA.test(device.dependencies_sha256), "MISSING_BUILD_IDENTITY");
   require(device.supports_vulkan_icd === false && device.supports_webgpu_adapter === false, "INVALID_DEVICE_CAPABILITY_CLAIM");
-  require(/^[0-9a-f]{40}$/.test(device.source_sha) && typeof device.source_dirty === "boolean", "MISSING_SOURCE_IDENTITY");
+  require(typeof device.source_sha === "string" && /^[0-9a-f]{40}$/.test(device.source_sha) && typeof device.source_dirty === "boolean", "MISSING_SOURCE_IDENTITY");
   require(device.source_files_sha256 && typeof device.source_files_sha256 === "object" && !Array.isArray(device.source_files_sha256) &&
     Object.keys(device.source_files_sha256).length > 0 && Object.values(device.source_files_sha256).every(hash => typeof hash === "string" && SHA.test(hash)), "MISSING_SOURCE_FILE_IDENTITY");
   return device;
