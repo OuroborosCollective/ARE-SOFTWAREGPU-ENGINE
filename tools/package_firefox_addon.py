@@ -14,18 +14,32 @@ import zipfile
 FILES = (
     "LICENSE.md", "NOTICE", "background.js", "diagnostics.html", "diagnostics.mjs",
     "icon.svg", "manifest.json", "readback.mjs", "style.css", "ui.mjs",
+    "mesh.mjs", "native-device.mjs", "renderer.html", "renderer.css", "renderer-ui.mjs",
 )
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_FILES = tuple("clients/firefox-addon/" + name for name in FILES) + (
-    "LICENSE.md", "NOTICE", "tools/package_firefox_addon.py", "tools/firefox_addon_smoke.py", "tools/firefox_addon_runtime.py",
+    "LICENSE.md", "NOTICE", "tools/package_firefox_addon.py", "tools/firefox_addon_smoke.py", "tools/firefox_addon_runtime.py", "tools/firefox_native_runtime.py",
     "tools/firefox-addon-tests/readback.test.mjs", "tools/firefox-addon-tests/device-loss.test.mjs",
+    "tools/firefox-addon-tests/native-device.test.mjs", "tools/firefox-addon-tests/mesh.test.mjs",
     "software_gpu/tests/test_firefox_addon_package.py", "software_gpu/tests/test_firefox_addon_smoke.py",
-    "docs/firefox-addon.md", "docs/firefox-addon-privacy.md", "docs/firefox-addon-amo-listing.md",
+    "docs/firefox-addon.md", "docs/firefox-addon-privacy.md", "docs/firefox-addon-amo-listing.md", "docs/firefox-native-device.md",
     ".github/workflows/firefox-addon.yml",
+    # The companion remains outside the XPI. Its complete explicit source closure
+    # lets reviewers build it separately using the archive's documented Git recipe.
+    "software_gpu/firefox_native_host.py",
+    "software_gpu/drivers/__init__.py", "software_gpu/drivers/native_bridge.py",
+    "software_gpu/graphics/__init__.py", "software_gpu/graphics/batch_shader.py",
+    "software_gpu/graphics/geometry.py", "software_gpu/graphics/native_raster.py",
+    "software_gpu/graphics/shader.py", "software_gpu/research/__init__.py",
+    "software_gpu/research/native_symbolic.py", "software_gpu/research/symbolic_wave.py",
+    "native/raster/core.hpp", "native/raster/driver_adapter.hpp", "native/raster/driver_adapter.cpp",
+    "native/symbolic/core.hpp", "tools/build_firefox_native_host.py",
+    "software_gpu/tests/test_firefox_native_host.py",
+    "software_gpu/tests/test_firefox_native_host_build.py",
 )
 
 
-def read_entries(source: Path, names: tuple) -> dict:
+def read_entries(source: Path, names: tuple, *, allow_empty: bool = False) -> dict:
     if source.is_symlink() or not source.is_dir():
         raise ValueError("ADDON_SOURCE_NOT_DIRECTORY")
     entries = {}
@@ -34,7 +48,7 @@ def read_entries(source: Path, names: tuple) -> dict:
         if not stat.S_ISREG(path.lstat().st_mode):
             raise ValueError("ADDON_INPUT_NOT_REGULAR: " + name)
         data = path.read_bytes()
-        if not 0 < len(data) <= 256 * 1024:
+        if (not data and not allow_empty) or len(data) > 256 * 1024:
             raise ValueError("ADDON_INPUT_SIZE: " + name)
         entries[name] = data
     return entries
@@ -71,10 +85,17 @@ def runtime_entries(source: Path, version: str | None = None) -> dict:
     validate_version(manifest.get("version"))
     if version is not None:
         manifest["version"] = validate_version(version)
-        entries["manifest.json"] = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
-    forbidden = ("permissions", "optional_permissions", "host_permissions", "optional_host_permissions",
+        # Match the inspected Mozilla repack_fileupload JSON normalization before
+        # submission. Signed download verification still compares exact bytes.
+        # This changes future staged packages only, never historical artifacts.
+        entries["manifest.json"] = json.dumps(manifest, indent=2).encode("utf-8")
+    forbidden = ("permissions", "host_permissions", "optional_host_permissions",
                  "content_scripts", "externally_connectable", "web_accessible_resources")
     if any(manifest.get(key) for key in forbidden):
+        raise ValueError("ADDON_PERMISSION_BOUNDARY")
+    # Native program access is the one deliberate, user-granted capability.
+    # Never permit unrelated API permissions or host/content-script access here.
+    if manifest.get("optional_permissions") != ["nativeMessaging"]:
         raise ValueError("ADDON_PERMISSION_BOUNDARY")
     csp = manifest.get("content_security_policy", {}).get("extension_pages", "")
     directives = {}
@@ -132,7 +153,9 @@ def main() -> int:
     output = args.output_dir / f"are-softwaregpu-diagnostics-{version}{label}.xpi"
     receipt = build_package(ROOT / "clients/firefox-addon", output, args.version)
     receipt.update({"source_sha": args.source_sha, "source_clean": args.source_sha is not None})
-    source_entries = read_entries(ROOT, SOURCE_FILES)
+    # The companion source closure includes a genuinely empty package initializer.
+    # Runtime/XPI files retain the nonempty admission above.
+    source_entries = read_entries(ROOT, SOURCE_FILES, allow_empty=True)
     source_entries["clients/firefox-addon/manifest.json"] = entries["manifest.json"]
     receipt["sourceArchive"] = write_archive(source_entries, args.output_dir / f"are-softwaregpu-diagnostics-{version}-source.zip")
     receipt["sourceFiles"] = [{"path": name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}

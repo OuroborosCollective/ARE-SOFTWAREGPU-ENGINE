@@ -100,6 +100,33 @@ class Marionette:
         self.command("WebDriver:ElementClick", {"id": value["element-6066-11e4-a52e-4f735466cecf"]})
 
 
+def open_toolbar_action(client, receipt):
+    """Use Firefox's actual extension action and switch to its newly opened tab."""
+    before = client.command("WebDriver:GetWindowHandles")
+    client.command("Marionette:SetContext", {"value": "chrome"})
+    receipt["toolbarOpen"] = client.script("document.getElementById('unified-extensions-button').click(); return true;")
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        candidates = client.script("return [...document.querySelectorAll('[data-extensionid]')].filter(e => e.getAttribute('data-extensionid') === arguments[0]).map(e => ({tag:e.tagName,id:e.id,action:!!e.querySelector('.unified-extensions-item-action-button')}));", [ADDON_ID])
+        if candidates:
+            break
+        time.sleep(0.1)
+    receipt["toolbarCandidates"] = candidates
+    receipt["toolbarClicked"] = client.script("const e=[...document.querySelectorAll('[data-extensionid]')].find(e=>e.getAttribute('data-extensionid')===arguments[0]); if (!e) throw new Error('Add-on action not found'); const b=e.querySelector('.unified-extensions-item-action-button')||e; b.click(); return b.tagName;", [ADDON_ID])
+    client.command("Marionette:SetContext", {"value": "content"})
+    deadline = time.monotonic() + 10
+    handles = before
+    while time.monotonic() < deadline:
+        handles = client.command("WebDriver:GetWindowHandles")
+        if len(handles) > len(before):
+            break
+        time.sleep(0.2)
+    new_tabs = [handle for handle in handles if handle not in before]
+    if len(new_tabs) != 1:
+        raise ValueError("Toolbar did not open exactly one diagnostics tab")
+    client.command("WebDriver:SwitchToWindow", {"handle": new_tabs[0], "focus": True})
+
+
 def verify_pixels(record):
     """Independent row-width oracle; consumes only the actual exported bytes."""
     evidence = {"reportedStatus": record.get("status"), "acceptedPass": False}
@@ -235,29 +262,24 @@ def main():
             receipt["installedId"] = client.command("Addon:Install", {"path": str(package), "temporary": True})["value"]
             if receipt["installedId"] != ADDON_ID:
                 raise ValueError("Installed add-on identity differs")
-            before = client.command("WebDriver:GetWindowHandles")
-            client.command("Marionette:SetContext", {"value": "chrome"})
-            receipt["toolbarOpen"] = client.script("document.getElementById('unified-extensions-button').click(); return true;")
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline:
-                candidates = client.script("return [...document.querySelectorAll('[data-extensionid]')].filter(e => e.getAttribute('data-extensionid') === arguments[0]).map(e => ({tag:e.tagName,id:e.id,action:!!e.querySelector('.unified-extensions-item-action-button')}));", [ADDON_ID])
-                if candidates:
-                    break
-                time.sleep(0.1)
-            receipt["toolbarCandidates"] = candidates
-            receipt["toolbarClicked"] = client.script("const e=[...document.querySelectorAll('[data-extensionid]')].find(e=>e.getAttribute('data-extensionid')===arguments[0]); if (!e) throw new Error('Add-on action not found'); const b=e.querySelector('.unified-extensions-item-action-button')||e; b.click(); return b.tagName;", [ADDON_ID])
-            client.command("Marionette:SetContext", {"value": "content"})
+            open_toolbar_action(client, receipt)
             deadline = time.monotonic() + 10
-            handles = before
             while time.monotonic() < deadline:
-                handles = client.command("WebDriver:GetWindowHandles")
-                if len(handles) > len(before):
+                landing = client.script("const link=document.getElementById('open-diagnostics'); return {url:location.href,diagnosticsUrl:link ? link.href : null,diagnosticsReady:!!document.getElementById('run')};")
+                if landing["diagnosticsUrl"] or landing["diagnosticsReady"]:
                     break
                 time.sleep(0.2)
-            new_tabs = [handle for handle in handles if handle not in before]
-            if len(new_tabs) != 1:
-                raise ValueError("Toolbar did not open exactly one diagnostics tab")
-            client.command("WebDriver:SwitchToWindow", {"handle": new_tabs[0], "focus": True})
+            receipt["toolbarLanding"] = landing
+            if landing["diagnosticsUrl"]:
+                from urllib.parse import urlsplit
+                origin = urlsplit(landing["url"])
+                target = urlsplit(landing["diagnosticsUrl"])
+                if (origin.scheme != "moz-extension" or target.scheme != origin.scheme
+                        or target.netloc != origin.netloc or target.path != "/diagnostics.html"
+                        or target.query or target.fragment):
+                    raise ValueError("Diagnostics link is outside the installed extension")
+                client.click("#open-diagnostics")
+                receipt["diagnosticsLinkFollowed"] = True
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline:
                 ready = client.script("return !!document.getElementById('run') && document.getElementById('version')?.textContent === arguments[0];", ["v" + addon_version])

@@ -23,7 +23,8 @@ BUILD_ID = "20261123184640"
 class UnitMarionetteDouble:
     """Scripted transport for receipt/verdict boundaries, not browser evidence."""
 
-    def __init__(self, root, observed_build, uninstall_error, version="0.1.0", displayed_version=None):
+    def __init__(self, root, observed_build, uninstall_error, version="0.1.0", displayed_version=None,
+                 renderer_landing=False, diagnostics_href=None):
         self.root = root
         self.observed_build = observed_build
         self.uninstall_error = uninstall_error
@@ -38,6 +39,11 @@ class UnitMarionetteDouble:
             True,
             [{"tag": "unit-toolbar-item", "id": "unit-action", "action": True}],
             "BUTTON",
+            {"url": "moz-extension://unit-test-double/renderer.html" if renderer_landing else
+                    "moz-extension://unit-test-double/diagnostics.html",
+             "diagnosticsUrl": (diagnostics_href or "moz-extension://unit-test-double/diagnostics.html")
+                    if renderer_landing else None,
+             "diagnosticsReady": not renderer_landing},
             True,
             {"url": "moz-extension://unit-test-double/diagnostics.html", "version": "v" + (displayed_version or version),
              "progress": "Ready", "saveDisabled": True, "report": "No checks have run."},
@@ -78,7 +84,8 @@ class UnitMarionetteDouble:
 
 class FirefoxAddonSmokeUnitTests(unittest.TestCase):
     def run_harness_unit(self, observed_build=BUILD_ID, uninstall_error=False,
-                         version="0.1.0", displayed_version=None):
+                         version="0.1.0", displayed_version=None, renderer_landing=False,
+                         diagnostics_href=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             run = root / "unit-run"
@@ -89,7 +96,8 @@ class FirefoxAddonSmokeUnitTests(unittest.TestCase):
             binary.write_bytes(b"unit-browser-not-executable")
             install.write_text(json.dumps({"expectedBuildId": BUILD_ID,
                                           "files": {"firefox": {"path": str(binary), "sha256": smoke.sha(binary)}}}))
-            client = UnitMarionetteDouble(run, observed_build, uninstall_error, version, displayed_version)
+            client = UnitMarionetteDouble(run, observed_build, uninstall_error, version, displayed_version,
+                                         renderer_landing, diagnostics_href)
             process = Mock(returncode=0)
             process.poll.return_value = None
             process.wait.return_value = 0
@@ -164,6 +172,19 @@ class FirefoxAddonSmokeUnitTests(unittest.TestCase):
         self.assertEqual(exit_code, 1)
         self.assertFalse(receipt["passed"])
         self.assertNotIn("#run", client.clicks)
+
+    def test_native_renderer_landing_follows_real_diagnostics_link(self):
+        exit_code, receipt, printed, client = self.run_harness_unit(renderer_landing=True)
+        self.assertEqual(exit_code, 0)
+        self.assertTrue(receipt["diagnosticsLinkFollowed"])
+        self.assertEqual(client.clicks, ["#open-diagnostics", "#run", "#download"])
+
+    def test_external_diagnostics_link_stops_before_navigation_or_run(self):
+        exit_code, receipt, printed, client = self.run_harness_unit(
+            renderer_landing=True, diagnostics_href="https://example.invalid/diagnostics.html")
+        self.assertEqual(exit_code, 1)
+        self.assertIn("outside the installed extension", receipt["error"]["message"])
+        self.assertEqual(client.clicks, [])
 
 
 if __name__ == "__main__":
