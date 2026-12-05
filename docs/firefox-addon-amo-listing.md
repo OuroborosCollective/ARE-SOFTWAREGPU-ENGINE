@@ -1,17 +1,19 @@
 # AMO submission draft — ARE SoftwareGPU Diagnostics
 
-This is reviewable listing material, not evidence of AMO registration or
-approval. Submit only the tested XPI and retain its package receipt. The account
-owner must use the correct existing Mozilla account and review Mozilla's terms.
+This is an unpublished update draft for the existing add-on. It does not change
+the public AMO listing or describe the historically approved 1.2.55 bytes. A new
+submission needs explicit owner approval, an exact source revision, reproduced
+archives, the native companion receipt and separate browser runtime evidence.
+The tracked version remains a development template until that release is chosen.
 
 | Field | Proposed value |
 | --- | --- |
 | Name | ARE SoftwareGPU Diagnostics |
-| Version | 0.1.0 |
-| Requested slug | are-softwaregpu-diagnostics (subject to availability) |
-| Summary | Test local WebGL and WebGPU rendering, verify every returned pixel, and save a private graphics report. |
+| Version | Not assigned; tracked 0.1.0 remains the development template |
+| Existing slug | are-softwaregpu-diagnostics |
+| Summary | Render local 3D meshes through the optional ARE CPU companion, verify returned pixels, and inspect browser graphics. |
 | Primary category | Web Development, if available in the submission form |
-| Platforms | Firefox desktop; no Android compatibility claim |
+| Platforms | Native companion: Linux desktop preview; browser diagnostics: desktop Firefox. No Windows-native or Android-native claim |
 | Source | https://github.com/OuroborosCollective/ARE-SOFTWAREGPU-ENGINE |
 | Project homepage | https://arelogic.space/projects/are-softwaregpu-engine/ |
 | Support website | https://github.com/OuroborosCollective/ARE-SOFTWAREGPU-ENGINE/issues |
@@ -24,56 +26,60 @@ store status, Firefox endorsement, performance result, or native-driver claim.
 
 ## Description
 
-Check what this Firefox session can actually render. ARE SoftwareGPU
-Diagnostics compiles shaders, draws a small test image through WebGL and
-WebGPU, and verifies all 4,096 returned pixels. WebGPU is checked with both the
-default adapter request and an explicit fallback-adapter request.
+ARE CPU Render Studio opens a local workspace for 3D geometry. Connect the
+separately built ARE native companion, inspect the included models or select a
+triangulated OBJ, and adjust camera rotation, elevation, distance and render size.
+The existing ARE C++ rasterizer computes the image on the CPU. The extension
+checks the returned pixels and reads back the displayed canvas before enabling
+PNG and evidence export.
 
-Open the extension from Firefox's extensions menu, select **Run graphics
-checks**, and inspect each result. Unsupported APIs and unavailable adapters
-are shown separately. **Save results as JSON** saves the local report,
-including graphics information, API errors, hashes, and the test-image bytes.
+The companion is required for native rendering. Firefox asks for the optional
+permission to communicate with local programs only after **Connect local
+renderer** is selected. Missing companions and denied permissions remain
+unavailable states. This preview supports bounded vertex-color geometry at up
+to 256 × 256, not imported textures, PBR materials or arbitrary shader programs.
+It does not replace Firefox's WebGPU adapter or install a system GPU driver.
 
-Everything runs locally. The extension uses no analytics, makes no diagnostic
-network request, reads no browsing history, and requests no website permissions.
+**Browser diagnostics** retains the separate WebGL/WebGPU shader and full-pixel
+checks. Those browser results do not identify the ARE native engine.
 
-The extension is a diagnostic companion to the ARE SoftwareGPU Engine project.
-It does not install or select a native GPU driver, add missing browser graphics
-features, or claim that a CPU/Mesa label proves the ARE engine is active. A pass
-confirms the small test operation for that browser session, not full graphics
-API conformance or a performance benchmark.
-
-Source and project information are linked in the extension:
-
-- https://github.com/OuroborosCollective/ARE-SOFTWAREGPU-ENGINE
-- https://arelogic.space/projects/are-softwaregpu-engine/
+The extension makes no diagnostic network request, uses no analytics and reads
+no browsing history. Selected mesh data travels only to the local companion.
+An exported evidence JSON includes that geometry and the raw image: inspect it
+before sharing. See the accompanying privacy document.
 
 ## Reviewer instructions
 
-1. Install the submitted XPI in desktop Firefox 142 or later. No account,
-   credentials, API key, backend, or optional permission is needed.
-2. Open Firefox's extensions menu and select **ARE SoftwareGPU Diagnostics**.
-   Its toolbar action opens the packaged diagnostics page in a new tab.
-3. Confirm that nothing has run and the save button is disabled.
-4. Select **Run graphics checks**. Each supported case draws a red triangle on
-   a blue background and checks every pixel. WebGPU can legitimately return
-   `Unavailable` on a machine without a browser-exposed adapter; that is not
-   reported as a graphics pass.
-5. Expand **Detailed local report** and select **Save results as JSON**.
-   The download contains the same report shown on the page.
-6. Run again if desired. Fresh canvases prevent previous results from being
-   reused. No remote service is contacted by any diagnostic case.
+1. Install the exact candidate XPI temporarily in desktop Firefox 142 or later.
+   The toolbar action opens **ARE CPU Render Studio**. The first state contains
+   no rendered image, and export buttons are disabled.
+2. Without installing the companion, select **Connect local renderer** and
+   handle the genuine optional permission prompt. The missing host must be
+   reported as unavailable; no native success or fabricated preview appears.
+3. For the native path, use the separately built Linux companion and its pinned
+   receipt. Follow [the native setup instructions](firefox-native-device.md).
+   This is independent of the XPI; no native executable is hidden inside it.
+4. Connect, render the initial 3D model, and compare the actual canvas readback
+   hash with the host frame. Re-rendering the same view must preserve color and
+   depth hashes; changing camera or geometry should change the corresponding
+   frame. Request IDs and exact payload hashes bind each response separately.
+5. Import a local, triangulated OBJ within the documented budgets. No material
+   or external resource may be fetched. Verify PNG and evidence downloads.
+6. Disconnect during/after rendering. Current success and exports must be
+   cleared. Closing the page must close its native connection.
+7. Select **Browser diagnostics** to exercise the original independent checks.
+   These require no native host or optional permission. An unavailable WebGPU
+   adapter must not be reported as a successful graphics check.
 
-All packaged JavaScript, shaders, CSS, HTML and SVG are readable original
-source. There are no generated or bundled JavaScript dependencies. The source
-ZIP includes a dependency-free Python packaging script, tests, and rebuild
-instructions. The XPI ships the repository's exact license and notice.
+All packaged JavaScript, CSS, HTML and SVG are readable source. There are no
+bundled third-party JavaScript dependencies or downloaded executable scripts.
+The source ZIP rebuilds the XPI with a standard-library Python packager; the
+companion build and dependencies have their own source/binary receipt. The XPI
+ships the repository's exact license and notice.
 
-The add-on provides its complete diagnostic function locally; the project
-links are supplemental. It is not a website launcher or native-driver installer.
+## Proposed update notes
 
-## Release notes
-
-Initial local graphics diagnostic: WebGL and WebGPU shader/draw/readback
-checks, complete 64 × 64 pixel verification, explicit unavailable/error states,
-and a local JSON export.
+Adds a local native CPU mesh workspace, bounded OBJ import, interactive camera,
+explicit companion connection, SHA-bound native/canvas readback, PNG export and
+portable JSON render evidence. Keeps browser diagnostics separately accessible.
+This draft is not approval to submit, sign, publish or advertise a driver.

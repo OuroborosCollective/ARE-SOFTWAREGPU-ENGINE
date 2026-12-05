@@ -1,7 +1,20 @@
 # ARE SoftwareGPU Diagnostics for Firefox
 
-This desktop Firefox extension runs small graphics checks locally. Its toolbar
-action opens a packaged page. **Run graphics checks** compiles real shaders,
+This development source adds a local native CPU rendering workspace to the
+existing browser diagnostics. Its toolbar action opens **ARE CPU Render Studio**.
+The optional companion executes the existing ARE C++ rasterizer for bounded
+3D meshes, including user-selected triangulated OBJ files. Camera controls
+submit new explicit views, and returned RGBA bytes are hash-checked before and
+after `CanvasRenderingContext2D.putImageData`. The image and its complete
+request/receipt can be saved locally. See
+[native device setup and contract](firefox-native-device.md).
+
+This functionality is an unpublished source change. It is not part of the
+historically approved AMO 1.2.55 package. The tracked `0.1.0` version remains a
+development template; a release version must be staged with a separately
+reviewed, revision-bound package receipt.
+
+The **Browser diagnostics** link opens the original checks. **Run graphics checks** compiles real shaders,
 draws a red triangle on blue, reads back a 64 × 64 RGBA8 buffer, and verifies
 every pixel. **Save results as JSON** downloads the report locally.
 
@@ -29,7 +42,9 @@ It does not establish complete API conformance, engine performance, or ARE
 driver use. A CPU, Mesa, or fallback label does not identify the ARE engine.
 This extension cannot install a Vulkan ICD, implement browser-native missing
 features, change Firefox graphics preferences, or choose the browser's native
-driver. It contains no second SoftwareGPU implementation.
+driver. Its companion calls the existing ARE CPU renderer for its own submitted
+meshes; it contains no second SoftwareGPU implementation or browser graphics
+driver replacement.
 
 ## Install a temporary development copy
 
@@ -40,7 +55,9 @@ extensions menu, run the checks, and save the report if needed. Temporary
 installation ends when Firefox restarts. A signed AMO release is a separate
 publication step; the repository's package builder does not sign or publish.
 
-No account, server, API key, browser permission, or content script is required.
+No account, server, API key or content script is required. Browser diagnostics
+need no optional permission. Native CPU rendering needs the explicit
+`nativeMessaging` grant and an independently installed companion.
 The add-on makes no diagnostic network request. Repository and project links
 open only when the user selects them. See [privacy details](firefox-addon-privacy.md).
 
@@ -56,13 +73,15 @@ node --test tools/firefox-addon-tests/*.test.mjs
 ```
 
 The build creates the unsigned XPI, a source ZIP, and a receipt with file hashes.
-The ten runtime files are copied unchanged, sorted, with fixed ZIP timestamps
+The explicitly listed runtime files are copied unchanged, sorted, with fixed ZIP timestamps
 and modes. The source ZIP contains those files, this documentation, the builder,
 and the tests. Unpack it into an empty directory and rerun the build command to
 reproduce the XPI. There is no transpilation, minification, downloaded runtime
 code, or JavaScript dependency inside the add-on. ZIP compression bytes can
 depend on the Python/zlib version; the receipt also records each original file
-hash for comparison across environments.
+hash for comparison across environments. The source ZIP rebuilds the XPI;
+the native companion has its own build, dependency snapshot and build receipt
+and is not bundled as executable code inside the XPI.
 
 The `Firefox add-on` GitHub Actions workflow runs Node verification tests,
 Python packaging tests, and Mozilla `web-ext` 10.8.0 validation. Node package

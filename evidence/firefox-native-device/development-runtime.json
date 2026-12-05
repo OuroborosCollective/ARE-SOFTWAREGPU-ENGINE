@@ -1,0 +1,170 @@
+{
+  "schema": "are.firefox-native-device-integration.v1",
+  "status": "local-development-runtime-verified",
+  "base_revision": "784224088389ac2871efa5aefb90aeee79176bb5",
+  "source_dirty": true,
+  "meaning": "These are genuine pre-commit development runs, not an AMO-approved package, an OS GPU driver or final-head CI. Rebuild and rerun the documented harness for a later clean revision.",
+  "browser": {
+    "version": "161.0.1",
+    "build_id": "20261130185826"
+  },
+  "xpi_sha256": "3d5086b4dabbf418547b64289efba843fd5eb06c85a9f95d0a1e3098a6b51916",
+  "runtime_summary": {
+    "schema": "are.firefox-native-runtime-summary.v1",
+    "passed": true,
+    "cases": {
+      "missing-host": {
+        "passed": true,
+        "receiptSha256": "6d0333819a49535ecdb80231806aa8da17d01237ae3440655b81b2234896d248",
+        "error": null,
+        "frames": null
+      },
+      "native-render": {
+        "passed": true,
+        "receiptSha256": "0713abd9b6ff0eb524fe7a712e80ca90dbe27e0ed4548dad499f2b1b8b722956",
+        "error": null,
+        "frames": {
+          "initial-frame": {
+            "frameIndex": 0,
+            "width": 256,
+            "height": 256,
+            "rgbaSha256": "4d824ba653f3de76fb6627093ed181a3e5fa725bdc932656d15cfc6a2f50fe2f",
+            "depthSha256ReportedByHost": "e7f409472b6032e0ba19267178749b90094bff313dedcba0eac3057679a56b93",
+            "requestSha256": "1029753ac6b2e8544e7d840997e230b3379b5b4bae5612236e84b666a90adcb1",
+            "binarySha256": "d9f61465fea603e212772d40f6d5c758343c22515a9f4b14f4a074248889b07c",
+            "independentCanvasByteMatch": true,
+            "nativeShadedSamples": 22797,
+            "inputVertices": 672,
+            "inputTriangles": 1216,
+            "sourceSha": "784224088389ac2871efa5aefb90aeee79176bb5",
+            "sourceDirty": true,
+            "buildReceiptSha256": "2910a44d82dcbb3344a4122515e3c695a6bd6a2603a79cfdd9ad95a100bebb7e",
+            "independentSourceBinding": true,
+            "screenshotSha256": "f4fb88bfbfff6cfe2f80741b7cfa146c97ac1b7cac5ff557996fe048f62527c4"
+          },
+          "repeated-frame": {
+            "frameIndex": 1,
+            "width": 256,
+            "height": 256,
+            "rgbaSha256": "4d824ba653f3de76fb6627093ed181a3e5fa725bdc932656d15cfc6a2f50fe2f",
+            "depthSha256ReportedByHost": "e7f409472b6032e0ba19267178749b90094bff313dedcba0eac3057679a56b93",
+            "requestSha256": "0c936de4b8c8d9addd32efb8efb277fe74da7835345eae7acde056e43b200042",
+            "binarySha256": "d9f61465fea603e212772d40f6d5c758343c22515a9f4b14f4a074248889b07c",
+            "independentCanvasByteMatch": true,
+            "nativeShadedSamples": 22797,
+            "inputVertices": 672,
+            "inputTriangles": 1216,
+            "sourceSha": "784224088389ac2871efa5aefb90aeee79176bb5",
+            "sourceDirty": true,
+            "buildReceiptSha256": "2910a44d82dcbb3344a4122515e3c695a6bd6a2603a79cfdd9ad95a100bebb7e",
+            "independentSourceBinding": true
+          },
+          "changed-view": {
+            "frameIndex": 2,
+            "width": 256,
+            "height": 256,
+            "rgbaSha256": "d1599701043d287fbb85c9934bf9ffc4e8fd928ae22d6a8ee95ba72a0f84fce8",
+            "depthSha256ReportedByHost": "9af30d268416c32ca1214589819d3326ea4006a0551dc60737795bf430134310",
+            "requestSha256": "b40f39cea7558ec47967a05229ee4bbd0dd9552f628ed9f71239ba78f08d94dd",
+            "binarySha256": "d9f61465fea603e212772d40f6d5c758343c22515a9f4b14f4a074248889b07c",
+            "independentCanvasByteMatch": true,
+            "nativeShadedSamples": 24455,
+            "inputVertices": 672,
+            "inputTriangles": 1216,
+            "sourceSha": "784224088389ac2871efa5aefb90aeee79176bb5",
+            "sourceDirty": true,
+            "buildReceiptSha256": "2910a44d82dcbb3344a4122515e3c695a6bd6a2603a79cfdd9ad95a100bebb7e",
+            "independentSourceBinding": true
+          },
+          "assembly-frame": {
+            "frameIndex": 3,
+            "width": 256,
+            "height": 256,
+            "rgbaSha256": "881a393f623d2e984a959374dcf6b52c0f94895a631326dfb9f7e35bfea21a3b",
+            "depthSha256ReportedByHost": "85a010aa9533f1e0331379466552b4cdea7dc3d5c6327a829451782444d2c456",
+            "requestSha256": "d7b94f198e34624678b12b14da731826b7b46a9242857ca22a888fef609dd3b5",
+            "binarySha256": "d9f61465fea603e212772d40f6d5c758343c22515a9f4b14f4a074248889b07c",
+            "independentCanvasByteMatch": true,
+            "nativeShadedSamples": 32505,
+            "inputVertices": 72,
+            "inputTriangles": 108,
+            "sourceSha": "784224088389ac2871efa5aefb90aeee79176bb5",
+            "sourceDirty": true,
+            "buildReceiptSha256": "2910a44d82dcbb3344a4122515e3c695a6bd6a2603a79cfdd9ad95a100bebb7e",
+            "independentSourceBinding": true,
+            "screenshotSha256": "c71b0952f038290a3a2dd4d5cccd6803b81378ebecc97389063fc6b56303a2f2"
+          },
+          "small-frame": {
+            "frameIndex": 4,
+            "width": 128,
+            "height": 128,
+            "rgbaSha256": "3585709e6028397233998f9b4ade4cde59af5148f32f9f97a908c3bca9d56912",
+            "depthSha256ReportedByHost": "6d1228e15c7a42d69cd75ec35f195aceaad46e45bbb52ec4424379bf818a8e6c",
+            "requestSha256": "06f8f8ec48ba3f89333520bd213bc46e194b7bcd1ea34e550ce32151156938a7",
+            "binarySha256": "d9f61465fea603e212772d40f6d5c758343c22515a9f4b14f4a074248889b07c",
+            "independentCanvasByteMatch": true,
+            "nativeShadedSamples": 8122,
+            "inputVertices": 72,
+            "inputTriangles": 108,
+            "sourceSha": "784224088389ac2871efa5aefb90aeee79176bb5",
+            "sourceDirty": true,
+            "buildReceiptSha256": "2910a44d82dcbb3344a4122515e3c695a6bd6a2603a79cfdd9ad95a100bebb7e",
+            "independentSourceBinding": true
+          },
+          "imported-obj-frame": {
+            "frameIndex": 5,
+            "width": 128,
+            "height": 128,
+            "rgbaSha256": "e060f787ebe4e03c11fe2125ff63ddbad7a71f02e67232f056aa84f7e9959da0",
+            "depthSha256ReportedByHost": "d731c935e5b119d74acf5193475d91e04dcf0fc746189ed0377a36c02179c551",
+            "requestSha256": "a21cf53bdf973c0b3e191c260e94b9892d9baf401046dc089922a78f7b485e37",
+            "binarySha256": "d9f61465fea603e212772d40f6d5c758343c22515a9f4b14f4a074248889b07c",
+            "independentCanvasByteMatch": true,
+            "nativeShadedSamples": 3562,
+            "inputVertices": 6,
+            "inputTriangles": 8,
+            "sourceSha": "784224088389ac2871efa5aefb90aeee79176bb5",
+            "sourceDirty": true,
+            "buildReceiptSha256": "2910a44d82dcbb3344a4122515e3c695a6bd6a2603a79cfdd9ad95a100bebb7e",
+            "independentSourceBinding": true,
+            "screenshotSha256": "d017dd55650fec6038334ffdbb1743e8a1c32ac65ee0fa45fc8bbd1c9fa4b1f1"
+          }
+        }
+      }
+    }
+  },
+  "native_host_tests": {
+    "command": [
+      "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python",
+      "-B",
+      "software_gpu/tests/test_firefox_native_host.py"
+    ],
+    "exit_code": 0,
+    "seconds": 6.816013156000054,
+    "source_files_sha256": {
+      "software_gpu/firefox_native_host.py": "39a0836a2986a3a78b656072ffb49b14fbc2b5332ccf77a3c63eebbc3f77d23f",
+      "tools/build_firefox_native_host.py": "d9ca56b7f2d9ef91c88fd6a32c1b86fb8c9b68bfa4a13fcf570ef36afba07a6e",
+      "software_gpu/tests/test_firefox_native_host.py": "89a8574a126b636f8e2a50c771edf2b707dadde07959658732008d4aaa9bbe42"
+    },
+    "log_sha256": "cb614577e64037ba321dac73589a4f2a3c5c51a0da76f4ba2f49734afa200e84"
+  },
+  "node_tests": {
+    "passed": 19,
+    "scope": "Pure geometry/protocol and lifecycle tests; synthetic fixtures are not native evidence."
+  },
+  "addon_python_tests": {
+    "passed": 28,
+    "scope": "Package/release/controlled-smoke tests; native browser proof is the separate actual runtime run."
+  },
+  "verified_behaviors": [
+    "Missing host remains unavailable",
+    "Six actual ARE CPU frames match actual Firefox canvas RGBA bytes",
+    "Same-view color and reported depth hashes repeat; changed view changes pixels",
+    "Actual file-input OBJ reaches native renderer with matching vertex and triangle counts",
+    "Invalid OBJ clears stale evidence and export",
+    "PNG/JSON downloads and disconnect lifecycle verified"
+  ],
+  "renderer_core_changed": false,
+  "publication_performed": false,
+  "historical_amo_version": "1.2.55 remains a separate release proof"
+}

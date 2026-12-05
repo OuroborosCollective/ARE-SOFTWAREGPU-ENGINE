@@ -92,7 +92,14 @@ class FirefoxAddonPackageTests(unittest.TestCase):
             shutil.copytree(ROOT / "clients/firefox-addon", source)
             path = source / "manifest.json"
             original = json.loads(path.read_text(encoding="utf-8"))
-            for key, value in [("permissions", ["tabs"]), ("host_permissions", ["<all_urls>"]), ("content_scripts", [{"matches": ["<all_urls>"]}])]:
+            for key, value in [("permissions", ["tabs"]), ("permissions", ["nativeMessaging"]),
+                               ("optional_permissions", ["nativeMessaging", "tabs"]),
+                               ("optional_permissions", ["tabs"]), ("optional_permissions", []),
+                               ("optional_permissions", ["nativeMessaging", "nativeMessaging"]),
+                               ("host_permissions", ["<all_urls>"]),
+                               ("optional_host_permissions", ["http://localhost/*"]),
+                               ("externally_connectable", {"ids": ["*"]}),
+                               ("content_scripts", [{"matches": ["<all_urls>"]}])]:
                 with self.subTest(key=key):
                     path.write_text(json.dumps({**original, key: value}), encoding="utf-8")
                     with self.assertRaisesRegex(ValueError, "PERMISSION_BOUNDARY"):

@@ -14,13 +14,15 @@ import zipfile
 FILES = (
     "LICENSE.md", "NOTICE", "background.js", "diagnostics.html", "diagnostics.mjs",
     "icon.svg", "manifest.json", "readback.mjs", "style.css", "ui.mjs",
+    "mesh.mjs", "native-device.mjs", "renderer.html", "renderer.css", "renderer-ui.mjs",
 )
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_FILES = tuple("clients/firefox-addon/" + name for name in FILES) + (
-    "LICENSE.md", "NOTICE", "tools/package_firefox_addon.py", "tools/firefox_addon_smoke.py", "tools/firefox_addon_runtime.py",
+    "LICENSE.md", "NOTICE", "tools/package_firefox_addon.py", "tools/firefox_addon_smoke.py", "tools/firefox_addon_runtime.py", "tools/firefox_native_runtime.py",
     "tools/firefox-addon-tests/readback.test.mjs", "tools/firefox-addon-tests/device-loss.test.mjs",
+    "tools/firefox-addon-tests/native-device.test.mjs", "tools/firefox-addon-tests/mesh.test.mjs",
     "software_gpu/tests/test_firefox_addon_package.py", "software_gpu/tests/test_firefox_addon_smoke.py",
-    "docs/firefox-addon.md", "docs/firefox-addon-privacy.md", "docs/firefox-addon-amo-listing.md",
+    "docs/firefox-addon.md", "docs/firefox-addon-privacy.md", "docs/firefox-addon-amo-listing.md", "docs/firefox-native-device.md",
     ".github/workflows/firefox-addon.yml",
 )
 
@@ -72,9 +74,13 @@ def runtime_entries(source: Path, version: str | None = None) -> dict:
     if version is not None:
         manifest["version"] = validate_version(version)
         entries["manifest.json"] = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
-    forbidden = ("permissions", "optional_permissions", "host_permissions", "optional_host_permissions",
+    forbidden = ("permissions", "host_permissions", "optional_host_permissions",
                  "content_scripts", "externally_connectable", "web_accessible_resources")
     if any(manifest.get(key) for key in forbidden):
+        raise ValueError("ADDON_PERMISSION_BOUNDARY")
+    # Native program access is the one deliberate, user-granted capability.
+    # Never permit unrelated API permissions or host/content-script access here.
+    if manifest.get("optional_permissions") != ["nativeMessaging"]:
         raise ValueError("ADDON_PERMISSION_BOUNDARY")
     csp = manifest.get("content_security_policy", {}).get("extension_pages", "")
     directives = {}
