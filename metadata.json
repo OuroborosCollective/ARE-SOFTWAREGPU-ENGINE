@@ -1,0 +1,5 @@
+{
+  "name": "ARE SoftwareGPU Engine",
+  "description": "Deterministic CPU software rasterizer, VirtualGPU compute/graphics API, CPU Testlabor, and Three.js reference arena migrated to Node.js.",
+  "requestFramePermissions": []
+}

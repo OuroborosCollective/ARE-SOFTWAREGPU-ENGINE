@@ -1,0 +1,169 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import express from "express";
+import type { NextFunction, Request, Response } from "express";
+import { BACKENDS, TEST_PRESETS, isNativeCppAvailable, runRenderJob } from "./src/cpuRasterizer.ts";
+import { GPUCommandDispatcher, VirtualGPU } from "./src/virtualGpu.ts";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.PORT) || 3000;
+const HOST = "0.0.0.0";
+
+const app = express();
+app.use(express.json({ limit: "2mb" }));
+
+const dispatcher = new GPUCommandDispatcher();
+
+function optionalBearerAuth(req: Request, res: Response, next: NextFunction): void {
+  const configured = process.env.SOFTWAREGPU_AUTH_TOKEN || "";
+  if (!configured) {
+    next();
+    return;
+  }
+  const header = req.header("authorization") || "";
+  const token = header.startsWith("Bearer ") ? header.slice(7) : "";
+  const a = Buffer.from(token);
+  const b = Buffer.from(configured);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    res.status(401).json({ error: "UNAUTHORIZED" });
+    return;
+  }
+  next();
+}
+
+// Health & VirtualGPU telemetry endpoints
+app.get(["/health", "/status", "/api/v1/status"], (_req, res) => {
+  res.json({
+    status: "healthy",
+    gpu: VirtualGPU.getCurrentDevice().getDeviceInfo(),
+  });
+});
+
+// CPU-Testlabor preset & fixture catalog
+app.get("/api/v1/presets", (_req, res) => {
+  let fixture: Record<string, unknown> | null = null;
+  const fixturePath = path.join(__dirname, "fixtures", "aurion", "phase4_offline", "job.example.json");
+  try {
+    if (fs.existsSync(fixturePath)) {
+      fixture = JSON.parse(fs.readFileSync(fixturePath, "utf-8"));
+    }
+  } catch {
+    fixture = null;
+  }
+  res.json({
+    presets: TEST_PRESETS,
+    backends: BACKENDS,
+    pixels_options: [64, 128, 256],
+    native_cpp_available: isNativeCppAvailable(),
+    fixture,
+  });
+});
+
+// CPU-Testlabor render job (real CPU rasterizer, 3-repeat SHA-256 verification)
+app.post("/api/v1/render-job", (req, res) => {
+  try {
+    const { seed = 686, pixels = 64, backend = "tiles" } = req.body ?? {};
+    const result = runRenderJob({ seed, pixels, backend, repeats: 3 });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "RENDER_FAILED";
+    const status =
+      message.endsWith("_INVALID") || message.endsWith("_UNSUPPORTED") ? 400 : 422;
+    res.status(status).json({ success: false, error: message });
+  }
+});
+
+// Evidence catalog (read-only JSON receipts committed in /evidence)
+app.get("/api/v1/evidence", (_req, res) => {
+  const catalogPath = path.join(__dirname, "evidence", "test-series-catalog-v1.json");
+  const leaderboardPath = path.join(__dirname, "evidence", "autoloop-accepted-leaderboard-v1.json");
+  const readSafe = (file: string) => {
+    try {
+      return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf-8")) : null;
+    } catch {
+      return null;
+    }
+  };
+  res.json({
+    catalog: readSafe(catalogPath),
+    leaderboard: readSafe(leaderboardPath),
+  });
+});
+
+// VirtualGPU HTTP compute/graphics/game API routes
+const apiMethods: Record<string, string> = {
+  "/api/v1/compute/gemm": "gemm",
+  "/api/v1/compute/activation": "activation",
+  "/api/v1/compute/vector_add": "vector_add",
+  "/api/v1/graphics/render": "render_mesh",
+  "/api/v1/game/physics": "physics_step",
+  "/api/v1/game/boids": "boids_swarm",
+};
+
+for (const [route, method] of Object.entries(apiMethods)) {
+  app.post(route, optionalBearerAuth, (req, res) => {
+    try {
+      const data = dispatcher.handleRequest(method, (req.body ?? {}) as Record<string, unknown>);
+      res.json({ success: true, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "COMPUTE_FAILED";
+      res.status(400).json({ error: msg });
+    }
+  });
+}
+
+// JSON-RPC 2.0 endpoint
+app.post("/rpc", optionalBearerAuth, (req, res) => {
+  const doc = req.body ?? {};
+  if (doc.jsonrpc !== "2.0") {
+    res.status(400).json({ error: "JSONRPC_VERSION_INVALID" });
+    return;
+  }
+  const method = String(doc.method || "");
+  if (method.startsWith("vulkan_") || method.startsWith("android_") || method.startsWith("native_")) {
+    res.status(501).json({ error: "Not yet migrated" });
+    return;
+  }
+  try {
+    const result = dispatcher.handleRequest(method, (doc.params ?? {}) as Record<string, unknown>);
+    res.json({ jsonrpc: "2.0", result, id: doc.id ?? null });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "RPC_FAILED";
+    res.status(422).json({ jsonrpc: "2.0", error: { code: -32000, message: msg }, id: doc.id ?? null });
+  }
+});
+
+// Gradio-compatible /config probe route (supports clients/node/bin/are-gradio.mjs)
+app.get("/config", (_req, res) => {
+  res.json({
+    version: "node-migrated",
+    components: [
+      { id: 1, type: "dropdown", label: "Testvorlage" },
+      { id: 2, type: "number", label: "Testmuster-Nummer" },
+      { id: 3, type: "dropdown", label: "Bildgröße in Pixeln" },
+      { id: 4, type: "dropdown", label: "CPU-Berechnungsweg" },
+      { id: 5, type: "image", label: "Tatsächlich auf CPU gerendertes Bild" },
+      { id: 6, type: "json", label: "Original-Worker-Receipt" },
+    ],
+    dependencies: [{ id: 0, targets: [1] }],
+  });
+});
+
+// Serve existing Three.js Reference Arena at /arena and /reference_arena
+const arenaDir = path.join(__dirname, "reference_arena");
+app.use("/arena", express.static(arenaDir));
+app.use("/reference_arena", express.static(arenaDir));
+
+// Serve migrated CPU-Testlabor web UI at /
+const publicDir = path.join(__dirname, "public");
+app.use(express.static(publicDir));
+
+app.get("/", (_req, res) => {
+  res.sendFile(path.join(publicDir, "index.html"));
+});
+
+app.listen(PORT, HOST, () => {
+  console.log(`ARE SoftwareGPU server listening on http://${HOST}:${PORT}`);
+});

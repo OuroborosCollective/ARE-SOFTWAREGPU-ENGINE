@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ARE SoftwareGPU Engine</title>
+  <meta name="description" content="Deterministic CPU software rasterizer, VirtualGPU compute/graphics API, CPU Testlabor, and Three.js reference arena migrated to Node.js.">
+  <meta property="og:title" content="ARE SoftwareGPU Engine">
+  <meta property="og:description" content="Deterministic CPU software rasterizer, VirtualGPU compute/graphics API, CPU Testlabor, and Three.js reference arena migrated to Node.js.">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <div>
+        <h1>ARE SoftwareGPU · CPU-Testlabor</h1>
+        <h3>Echte Grafiktests, ohne Kommandozeile</h3>
+      </div>
+      <nav class="nav-links">
+        <a href="/" class="nav-link active">CPU-Testlabor</a>
+        <a href="/arena/" class="nav-link">Three.js Referenzarena</a>
+      </nav>
+    </header>
+
+    <p class="intro">
+      Wähle eine Testvorlage und tippe auf <strong>Test starten</strong>.
+      Der Server rendert ein Bild (wahlweise auf dem nativen C++17-ARE-Rasterizer <code>are::raster::draw</code> oder den CPU-Tile-/Band-Backends),
+      wiederholt den Lauf dreimal und prüft dessen digitale Prüfsumme (SHA-256).
+    </p>
+
+    <div class="grid">
+      <section class="card controls-col">
+        <div class="field">
+          <label for="preset">1 · Testvorlage</label>
+          <span class="info">Schnelltest für den ersten Versuch; Native C++17 nutzt direkt <code>native/raster/core.hpp</code>.</span>
+          <select id="preset"></select>
+        </div>
+
+        <p class="section-note"><strong>2 · Optional anpassen</strong> · Die voreingestellten Werte funktionieren ohne Änderung.</p>
+
+        <div class="field">
+          <label for="seed">Testmuster-Nummer</label>
+          <span class="info">Dieselbe Nummer erzeugt dasselbe Ausgangsmuster (0 – 2147483647).</span>
+          <input id="seed" type="number" min="0" max="2147483647" step="1" value="686">
+        </div>
+
+        <div class="field">
+          <label for="pixels">Bildgröße in Pixeln</label>
+          <select id="pixels">
+            <option value="64" selected>64</option>
+            <option value="128">128</option>
+            <option value="256">256</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="backend">CPU-Berechnungsweg</label>
+          <span class="info">Tiles = Standard, Tiles-plan = Forschung, Bands = Referenz, Native-cpp = C++17 Kernel.</span>
+          <select id="backend">
+            <option value="tiles" selected>tiles</option>
+            <option value="tiles-plan">tiles-plan</option>
+            <option value="bands">bands</option>
+            <option value="native-cpp">native-cpp</option>
+          </select>
+        </div>
+
+        <button id="run-btn" type="button" class="primary-btn">3 · Test starten</button>
+        <div id="status-msg" class="status-msg"><strong>Bereit.</strong> Wähle eine Vorlage oder starte den Schnelltest.</div>
+      </section>
+
+      <section class="card output-col">
+        <div class="image-header">
+          <span class="field-title">Tatsächlich auf CPU gerendertes Bild</span>
+          <span id="image-meta" class="image-meta"></span>
+        </div>
+        <div class="image-frame">
+          <img id="render-img" alt="Auf CPU gerendertes Bild" hidden>
+          <div id="image-placeholder" class="placeholder">Noch kein Renderlauf gestartet</div>
+        </div>
+
+        <details class="accordion">
+          <summary>Technische Prüfdaten und SHA-256</summary>
+          <pre id="receipt-json" class="json-box">{}</pre>
+        </details>
+      </section>
+    </div>
+
+    <section class="card secondary-grid">
+      <div>
+        <h4>VirtualGPU Compute &amp; Graphics API</h4>
+        <div id="gpu-summary" class="gpu-summary">Lade VirtualGPU-Informationen …</div>
+        <div class="api-actions">
+          <button id="test-gemm-btn" type="button" class="secondary-btn">GEMM-Kernel testen (POST /api/v1/compute/gemm)</button>
+          <button id="test-render-btn" type="button" class="secondary-btn">Blinn-Phong-Szene rendern (POST /api/v1/graphics/render)</button>
+        </div>
+        <pre id="api-result" class="json-box compact" hidden></pre>
+      </div>
+      <div>
+        <h4>Grenzen &amp; Hinweis</h4>
+        <p class="limits">
+          Nur prozedurale Testbilder, keine veröffentlichten Original-GLBs,
+          kein Spielserver und kein Nachweis für eine physische GPU.
+          Für die native C++17-Ausführung wird <code>native/raster/core.hpp</code>
+          über <code>g++ -std=c++17 -O3 -fno-fast-math -ffp-contract=off</code> ausgeführt.
+        </p>
+      </div>
+    </section>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
