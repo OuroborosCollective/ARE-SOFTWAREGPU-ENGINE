@@ -1,4 +1,4 @@
-import { NativeDeviceConnection, sha256 } from "./native-device.mjs";
+import { NativeDeviceConnection, pendingPlatformState, resolveNativePlatform, sha256 } from "./native-device.mjs";
 import { sphereMesh, assemblyMesh, parseOBJ, MAX_OBJ_BYTES } from "./mesh.mjs";
 
 const el = id => document.getElementById(id);
@@ -8,18 +8,36 @@ const scenes = { sphere: sphereMesh(), assembly: assemblyMesh() };
 let mesh = scenes.sphere, connected = false, connecting = false, rendering = false, rerender = false;
 let inputRevision = 0, frameIndex = 0, lastVerified = null, importSequence = 0;
 let connectionAttempt = 0;
-el("version").textContent = `v${browser.runtime.getManifest().version}`;
+let platform = pendingPlatformState();
 
 function status(text, error = false) {
   el("frame-status").textContent = text;
   el("frame-status").dataset.state = error ? "error" : "normal";
 }
 function buttons() {
-  el("connect-native").disabled = connected || connecting;
+  el("connect-native").disabled = !platform.supported || connected || connecting;
   el("disconnect-native").disabled = !connected && !connecting;
-  el("render-frame").disabled = !connected || rendering;
+  el("render-frame").disabled = !platform.supported || !connected || rendering;
   el("export-frame").disabled = !lastVerified || rendering;
   el("export-receipt").disabled = !lastVerified || rendering;
+}
+function applyPlatformUi() {
+  const notice = el("platform-notice");
+  const setupGuide = el("setup-guide");
+  if (!connected) {
+    el("device-status").textContent = platform.pillText;
+    el("device-status").dataset.state = platform.deviceState;
+  }
+  const showNotice = platform.status === "unsupported-android" || platform.status === "unsupported-os" || platform.status === "detection-failed";
+  if (notice) {
+    notice.hidden = !showNotice;
+    notice.textContent = showNotice ? platform.statusText : "";
+    notice.dataset.state = platform.status;
+  }
+  if (setupGuide) {
+    setupGuide.hidden = platform.status !== "pending" && !platform.offerInstall;
+  }
+  buttons();
 }
 function clearEvidence() {
   lastVerified = null;
@@ -33,8 +51,12 @@ function clearEvidence() {
 }
 const connection = new NativeDeviceConnection(browser.runtime, reason => {
   connected = false; rerender = false; inputRevision++;
-  el("device-status").textContent = "Device disconnected";
-  el("device-status").dataset.state = "disconnected";
+  if (platform.supported) {
+    el("device-status").textContent = "Device disconnected";
+    el("device-status").dataset.state = "disconnected";
+  } else {
+    applyPlatformUi();
+  }
   el("backend-label").textContent = "Awaiting device";
   clearEvidence();
   status(`Renderer disconnected. ${reason}`, reason !== "Disconnected");
@@ -53,7 +75,7 @@ function currentJob() {
   };
 }
 async function renderView() {
-  if (!connected) return;
+  if (!platform.supported || !connected) return;
   if (rendering) { rerender = true; return; }
   rendering = true; rerender = false;
   const revision = inputRevision;
@@ -97,11 +119,16 @@ async function renderView() {
     rendering = false;
     el("render-overlay").hidden = true;
     buttons();
-    if (rerender && connected) { rerender = false; void renderView(); }
+    if (rerender && connected && platform.supported) { rerender = false; void renderView(); }
   }
 }
 
 el("connect-native").addEventListener("click", async () => {
+  if (!platform.supported) {
+    applyPlatformUi();
+    status(platform.statusText, platform.status === "detection-failed");
+    return;
+  }
   if (connected || connecting) return;
   connecting = true;
   const attempt = ++connectionAttempt;
@@ -134,7 +161,7 @@ el("connect-native").addEventListener("click", async () => {
     connected = false; clearEvidence();
     el("device-status").textContent = "Companion unavailable";
     el("device-status").dataset.state = "error";
-    status(`Could not connect: ${String(error.message).slice(0, 240)}. Install/register the local companion, then retry.`, true);
+    status(`Could not connect: ${String(error.message).slice(0, 240)}. Build and register the Linux desktop companion, then retry.`, true);
     buttons();
   } finally {
     if (attempt === connectionAttempt) { connecting = false; buttons(); }
@@ -148,8 +175,9 @@ function changed() {
   el("yaw-value").textContent = `${el("yaw").value}°`;
   el("pitch-value").textContent = `${el("pitch").value}°`;
   el("distance-value").textContent = Number(el("distance").value).toFixed(1);
-  if (connected) void renderView();
-  else status("View ready. Connect the local renderer to calculate its pixels.");
+  if (!platform.supported) status(platform.statusText, platform.status === "detection-failed");
+  else if (connected) void renderView();
+  else status("View ready. Connect the local Linux companion to calculate its pixels.");
 }
 for (const name of ["yaw", "pitch", "distance"]) el(name).addEventListener("input", changed);
 el("resolution").addEventListener("change", changed);
@@ -198,4 +226,15 @@ el("export-receipt").addEventListener("click", () => {
   download(new Blob([JSON.stringify(lastVerified, null, 2) + "\n"], { type: "application/json" }), "are-native-render-evidence.json");
 });
 window.addEventListener("pagehide", () => connection.disconnect());
-refreshMesh(); buttons();
+refreshMesh();
+clearEvidence();
+applyPlatformUi();
+status(platform.statusText);
+resolveNativePlatform(browser.runtime).then(resolved => {
+  platform = resolved;
+  applyPlatformUi();
+  if (!platform.supported) status(platform.statusText, platform.status === "detection-failed");
+  else if (!connected) status(platform.statusText);
+}).finally(() => {
+  el("version").textContent = `v${browser.runtime.getManifest().version}`;
+});

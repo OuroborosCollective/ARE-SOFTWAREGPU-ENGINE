@@ -153,6 +153,7 @@ def amo_metadata(source_sha):
             "ARE CPU Render Studio sends numeric mesh geometry, camera and render parameters to the separately built local ARE companion after the user selects Connect & allow local rendering. "
             "The existing ARE C++ rasterizer computes bounded CPU images; the extension verifies the returned pixels and reads back its canvas before PNG or JSON export. "
             "The native companion is a Linux desktop preview and requires the optional nativeMessaging permission. "
+            "Before requesting permission or connecting, the extension checks runtime.getPlatformInfo: on Firefox for Android and other non-Linux platforms it disables native connection, avoids offering companion installation, keeps browser diagnostics usable, and identifies the future ARE browser as a separate Android application. "
             "It does not replace Firefox's WebGPU adapter or install a system GPU driver. "
             "Browser diagnostics retains the separate WebGL/WebGPU checks without a companion. "
             "No browsing history, analytics or diagnostic network requests. Selected numeric geometry is transferred only to the local companion while connected; exported evidence includes that geometry and image. "
@@ -168,14 +169,14 @@ def amo_metadata(source_sha):
                 "Readable original add-on source, no bundled JavaScript dependencies. The source ZIP includes the complete separate companion source closure and build instructions in docs/firefox-addon-amo-listing.md. "
                 "Rebuild the XPI using Python tools/package_firefox_addon.py --version <manifest version> --output-dir <new directory>. "
                 "The tracked development version is staged without changing Git source files. "
-                "Open the toolbar action to ARE CPU Render Studio. Connect & allow local rendering requests optional nativeMessaging after the visible local-transfer disclosure. "
-                "Without a companion, the UI must remain unavailable with export disabled. Native rendering requires a separately built and registered Linux companion; the XPI contains no native executable. "
+                "Open the toolbar action to ARE CPU Render Studio. It checks browser.runtime.getPlatformInfo before enabling Connect & allow local rendering: on Firefox for Android (and non-Linux or failed platform detection), native setup stays disabled without requesting nativeMessaging or recommending companion installation, while Browser diagnostics stays usable. On Linux desktop, Connect & allow local rendering requests optional nativeMessaging synchronously on click after the visible local-transfer disclosure. "
+                "Without a companion on Linux, the UI must remain unavailable with export disabled. Native rendering requires a separately built and registered Linux companion; the XPI contains no native executable. "
                 "Use the documented local review Git recipe for an extracted source ZIP, or the exact canonical checkout at " + source_url + ". "
                 "A review-initialized Git commit is a new local identity, not an assertion of the canonical commit. "
                 "Check the models, bounded OBJ import, camera changes, pixel readback, PNG/JSON exports and evidence invalidation on errors or disconnect. "
                 "The numeric render transfer is local-only and explicitly disclosed; no analytics or diagnostic network transmission is implemented. "
                 "Select Browser diagnostics for the independent WebGL/WebGPU checks. An unavailable WebGPU adapter is reported as unavailable. "
-                "Native evidence is Linux CPU rendering only, not Android/Windows native validation, a WebGPU adapter or an OS graphics driver. "
+                "Native evidence is Linux CPU rendering only, not Android/Windows native validation, a WebGPU adapter or an OS graphics driver. The future ARE Android browser is a separate application. "
                 "Author: Thomas Markgraf (pseudonym: OuroborosCollective)."),
         },
     }

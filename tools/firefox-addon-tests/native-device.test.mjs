@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { SCHEMA, sha256, checkedDevice, checkedEnvelope, makeRenderRequest, verifyNativeFrame, NativeDeviceConnection } from "../../clients/firefox-addon/native-device.mjs";
+import {
+  SCHEMA, sha256, checkedDevice, checkedEnvelope, makeRenderRequest, verifyNativeFrame,
+  NativeDeviceConnection, pendingPlatformState, classifyNativePlatform, resolveNativePlatform,
+} from "../../clients/firefox-addon/native-device.mjs";
 
 // Synthetic protocol fixtures: these tests do not claim a native render occurred.
 async function fixture() {
@@ -129,4 +132,68 @@ test("an obsolete frame verification cannot disconnect a newly connected device"
   await assert.rejects(oldFrame);
   assert.equal(connection.port,newPort); assert.equal(connection.device,f.device);
   connection.disconnect();
+});
+
+// Unit tests only (synthetic runtime objects, not Android/desktop Firefox browser execution).
+test("unit test: pending platform check disables native setup without claiming Android or success", () => {
+  const pending = pendingPlatformState();
+  assert.equal(pending.status, "pending");
+  assert.equal(pending.supported, false);
+  assert.equal(pending.offerInstall, false);
+  assert.equal(pending.deviceState, "checking");
+  assert.doesNotMatch(pending.statusText, /android|connected|install\/register/i);
+});
+
+test("unit test: Android platform is marked unsupported before permission setup and omits install/register", async () => {
+  let permissionsRequested = false;
+  let connectCalled = false;
+  const runtime = {
+    async getPlatformInfo() { return { os: "android", arch: "arm" }; },
+    connectNative() { connectCalled = true; },
+  };
+  const state = await resolveNativePlatform(runtime);
+  assert.equal(state.status, "unsupported-android");
+  assert.equal(state.supported, false);
+  assert.equal(state.offerInstall, false);
+  assert.equal(state.deviceState, "unsupported");
+  assert.match(state.statusText, /Linux desktop companion/i);
+  assert.match(state.statusText, /browser diagnostics remain usable/i);
+  assert.match(state.statusText, /future ARE browser is a separate/i);
+  assert.doesNotMatch(state.statusText, /install\/register/i);
+  assert.equal(permissionsRequested, false);
+  assert.equal(connectCalled, false);
+});
+
+test("unit test: Linux desktop enables native setup while other OSes and failed detection fail closed", async () => {
+  const linux = await resolveNativePlatform({ async getPlatformInfo() { return { os: "linux", arch: "x86-64" }; } });
+  assert.equal(linux.status, "supported");
+  assert.equal(linux.supported, true);
+  assert.equal(linux.offerInstall, true);
+  assert.equal(linux.deviceState, "disconnected");
+
+  const win = classifyNativePlatform({ os: "win", arch: "x86-64" });
+  assert.equal(win.status, "unsupported-os");
+  assert.equal(win.supported, false);
+  assert.equal(win.offerInstall, false);
+  assert.doesNotMatch(win.statusText, /android/i);
+
+  const rejected = await resolveNativePlatform({ async getPlatformInfo() { throw new Error("API blocked"); } });
+  assert.equal(rejected.status, "detection-failed");
+  assert.equal(rejected.supported, false);
+  assert.equal(rejected.offerInstall, false);
+  assert.doesNotMatch(rejected.statusText, /android|success|connected|install\/register/i);
+
+  const missingApi = await resolveNativePlatform({});
+  assert.equal(missingApi.status, "detection-failed");
+  assert.equal(missingApi.supported, false);
+
+  const timedOut = await resolveNativePlatform({ getPlatformInfo: () => new Promise(() => {}) }, 10);
+  assert.equal(timedOut.status, "detection-failed");
+  assert.equal(timedOut.supported, false);
+  assert.match(timedOut.statusText, /PLATFORM_DETECTION_TIMEOUT/);
+
+  const connection = new NativeDeviceConnection({});
+  await assert.rejects(connection.connect(), /NATIVE_MESSAGING_UNAVAILABLE/);
+  assert.equal(connection.port, null);
+  assert.equal(connection.device, null);
 });

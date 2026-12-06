@@ -546,3 +546,185 @@ def decode_output(raw, workers, repeats, policy, mode='render', render_profile='
     require(np.isfinite(depth).all(), 'MODEL_OUTPUT_DEPTH')
     receipt.update(response_sha256=hashlib.sha256(raw).hexdigest(), frame_sha256=[hashlib.sha256(f.tobytes()).hexdigest() for f in frames])
     return dict(receipt=receipt, frames=frames, resolved=resolved, depth=depth)
+
+
+def _splitmix64_next(state):
+    state = (state + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
+    z = state
+    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+    return state, (z ^ (z >> 31)) & 0xFFFFFFFFFFFFFFFF
+
+
+def splitmix64_order(seed, policies, repeats):
+    """Derive exact per-phase policy order matching C++17 per_phase_order()."""
+    require(type(seed) is int and 0 <= seed <= 0xFFFFFFFFFFFFFFFF, 'MODEL_SEED')
+    require(isinstance(policies, (list, tuple)) and 2 <= len(policies) <= 12
+            and len(set(policies)) == len(policies), 'MODEL_COMPARE_POLICIES')
+    _uint(repeats, 30, 1)
+    rounds = []
+    for round_index in range(repeats):
+        order = list(policies)
+        state = (seed ^ (((round_index + 1) * 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF)) & 0xFFFFFFFFFFFFFFFF
+        for j in range(len(order) - 1, 0, -1):
+            state, val = _splitmix64_next(state)
+            k = val % (j + 1)
+            order[j], order[k] = order[k], order[j]
+        rounds.append(order)
+    return rounds
+
+
+def _is_sha256(value):
+    return isinstance(value, str) and len(value) == 64 and all(ch in '0123456789abcdef' for ch in value)
+
+
+def run_model_ab(executable, request, policies, *, workers=4, repeats=15, seed=365,
+                 timeout=600, render_profile='diagnostic', lighting_profile='legacy'):
+    """Run intra-process randomized policy comparison in native C++17 AREMDL03."""
+    from .bio_workrooms import POLICIES
+    _uint(workers, 8, 1)
+    _uint(repeats, 30, 1)
+    _uint(timeout, 1800, 1)
+    require(type(seed) is int and 0 <= seed <= 0xFFFFFFFFFFFFFFFF, 'MODEL_SEED')
+    require(isinstance(policies, (list, tuple)) and 2 <= len(policies) <= 12
+            and len(set(policies)) == len(policies)
+            and all(type(pol) is str and pol in POLICIES for pol in policies),
+            'MODEL_COMPARE_POLICIES')
+    require(render_profile in ('diagnostic', 'pbr'), 'MODEL_RUN_POLICY')
+    require(lighting_profile in ('legacy', 'studio-v1')
+            and (lighting_profile == 'legacy' or render_profile == 'pbr'),
+            'MODEL_LIGHTING_PROFILE')
+    command = [
+        str(executable), str(request), str(workers), str(repeats),
+        ','.join(policies), 'compare', lighting_profile, str(seed),
+    ]
+    result = subprocess.run(command, capture_output=True, timeout=timeout)
+    if result.returncode:
+        raise RuntimeError(result.stderr.decode('utf-8', errors='replace')[-2000:])
+    return decode_ab_output(
+        result.stdout, policies, workers=workers, repeats=repeats, seed=seed,
+        render_profile=render_profile, lighting_profile=lighting_profile,
+    )
+
+
+def decode_ab_output(raw, policies, *, workers, repeats, seed,
+                     render_profile='diagnostic', lighting_profile='legacy'):
+    """Validate ARECMP01 intra-process randomized policy comparison output."""
+    require(lighting_profile in ('legacy', 'studio-v1')
+            and (lighting_profile == 'legacy' or render_profile == 'pbr'),
+            'MODEL_LIGHTING_PROFILE')
+    require(raw[:8] == b'ARECMP01' and len(raw) >= 24, 'MODEL_AB_OUTPUT_PROTOCOL')
+    w, h, nf, nj = struct.unpack_from('<4I', raw, 8)
+    require(2 <= w <= 512 and 2 <= h <= 512 and nf == repeats and 2 <= nj <= 4 * 1024 * 1024
+            and len(raw) == 24 + nj + w * h * (4 * nf + 8), 'MODEL_AB_OUTPUT_LENGTH')
+    receipt = json.loads(raw[24:24 + nj], object_pairs_hook=_object,
+                         parse_constant=lambda _: require(False, 'MODEL_AB_NONFINITE'))
+    start = 24 + nj
+    require(receipt.get('protocol') == 'are.model-probe.ab-receipt.v1'
+            and receipt.get('render_profile') == render_profile
+            and receipt.get('lighting_profile') == lighting_profile
+            and receipt.get('python_in_runtime') is False
+            and receipt.get('hardware_gpu_submitted') is False
+            and receipt.get('intra_process') is True
+            and receipt.get('full_buffer_parity') is True
+            and receipt.get('serial_reference_warmup') is True
+            and receipt.get('warmups') == 3
+            and receipt.get('workers') == workers
+            and receipt.get('repeats') == repeats
+            and receipt.get('seed') == seed
+            and receipt.get('randomization') == 'splitmix64-fisher-yates-per-phase',
+            'MODEL_AB_OUTPUT_RECEIPT')
+    expected_orders = splitmix64_order(seed, policies, repeats)
+    require(receipt.get('round_orders') == expected_orders, 'MODEL_AB_ORDER_MISMATCH')
+    pol_meta = receipt.get('policies')
+    require(isinstance(pol_meta, list) and [p.get('name') for p in pol_meta] == list(policies),
+            'MODEL_AB_POLICIES')
+    for field in ('camera_eye', 'camera_target', 'camera_up'):
+        value = np.asarray(receipt.get(field), dtype='<f8')
+        require(value.shape == (3,) and np.isfinite(value).all(), 'MODEL_AB_OUTPUT_RECEIPT')
+    for field in ('fov_y_degrees', 'near_plane', 'far_plane'):
+        value = receipt.get(field)
+        require(type(value) in (int, float) and np.isfinite(value), 'MODEL_AB_OUTPUT_RECEIPT')
+    for field, limit in [('triangles', 8000000), ('vertices', 6100000), ('models', 12)]:
+        _uint(receipt.get(field), limit, 1)
+    construction = receipt.get('construction_fit_and_serial_reference_ms')
+    require(type(construction) in (int, float) and np.isfinite(construction) and construction >= 0,
+            'MODEL_AB_OUTPUT_TIMING')
+    writes = receipt.get('sample_writes')
+    require(isinstance(writes, list) and len(writes) == repeats
+            and all(type(x) is int and x >= 0 for x in writes), 'MODEL_AB_OUTPUT_WRITES')
+    variants = receipt.get('variants')
+    require(isinstance(variants, dict) and list(variants.keys()) == list(policies), 'MODEL_AB_VARIANTS')
+    detail_fields = ('animated_pose_ms', 'static_pose_ms', 'triangle_prepare_ms', 'handoff_ms',
+                     'render_setup_ms', 'rasterization_ms', 'msaa_ms', 'aa_ms',
+                     'scheduler_binning_ms', 'frame_total_ms')
+    work_fields = ('render_setup_worker_work_ms', 'rasterization_worker_work_ms',
+                   'msaa_worker_work_ms', 'aa_worker_work_ms')
+    for pol in policies:
+        v = variants[pol]
+        require(isinstance(v, dict) and v.get('frame_count') == repeats, 'MODEL_AB_VARIANTS')
+        for tf in ('total_ms', 'geometry_ms', 'render_ms', 'cpu_ms'):
+            vals = v.get(tf)
+            require(isinstance(vals, list) and len(vals) == repeats
+                    and all(type(x) in (int, float) and np.isfinite(x) and x >= 0 for x in vals),
+                    'MODEL_AB_OUTPUT_TIMING')
+        ft = v.get('frame_timings')
+        require(isinstance(ft, list) and len(ft) == repeats, 'MODEL_AB_OUTPUT_TIMING')
+        for idx, frame in enumerate(ft):
+            require(isinstance(frame, dict) and frame.get('frame') == idx
+                    and all(type(frame.get(k)) in (int, float) and np.isfinite(frame[k]) and frame[k] >= 0
+                            for k in detail_fields + work_fields),
+                    'MODEL_AB_OUTPUT_TIMING')
+            for cf, limit in (('projected_triangles', 8000000), ('clipped_input_triangles', 8000000),
+                              ('culled_input_triangles', receipt['triangles'])):
+                _uint(frame.get(cf), limit, 0)
+            require(abs(frame['frame_total_ms'] - v['total_ms'][idx]) <= 1e-9, 'MODEL_AB_OUTPUT_TIMING')
+        fh = v.get('frame_hashes')
+        require(isinstance(fh, list) and len(fh) == repeats, 'MODEL_AB_HASHES')
+        for idx, hrec in enumerate(fh):
+            require(isinstance(hrec, dict) and hrec.get('frame') == idx
+                    and hrec.get('full_buffer_parity') is True
+                    and _is_sha256(hrec.get('rgba_sha256'))
+                    and _is_sha256(hrec.get('resolved_sha256'))
+                    and _is_sha256(hrec.get('depth_sha256')),
+                    'MODEL_AB_HASHES')
+
+    frames = np.frombuffer(raw, dtype='u1', count=w * h * nf * 4, offset=start).reshape(nf, h, w, 4)
+    resolved = np.frombuffer(raw, dtype='u1', count=w * h * 4, offset=start + w * h * nf * 4).reshape(h, w, 4)
+    depth = np.frombuffer(raw, dtype='<f4', count=w * h, offset=start + w * h * (nf * 4 + 4)).reshape(h, w)
+    require(np.isfinite(depth).all(), 'MODEL_AB_OUTPUT_DEPTH')
+    frame_sha256 = [hashlib.sha256(f.tobytes()).hexdigest() for f in frames]
+    resolved_sha256 = hashlib.sha256(resolved.tobytes()).hexdigest()
+    depth_sha256 = hashlib.sha256(depth.tobytes()).hexdigest()
+    anchor_pol = policies[0]
+    for idx in range(repeats):
+        expected_rgba = variants[anchor_pol]['frame_hashes'][idx]['rgba_sha256']
+        expected_res = variants[anchor_pol]['frame_hashes'][idx]['resolved_sha256']
+        expected_dep = variants[anchor_pol]['frame_hashes'][idx]['depth_sha256']
+        expected_proj = variants[anchor_pol]['frame_timings'][idx]['projected_triangles']
+        expected_clip = variants[anchor_pol]['frame_timings'][idx]['clipped_input_triangles']
+        expected_cull = variants[anchor_pol]['frame_timings'][idx]['culled_input_triangles']
+        require(frame_sha256[idx] == expected_rgba, 'MODEL_AB_FRAME_HASH_MISMATCH')
+        for pol in policies[1:]:
+            hrec = variants[pol]['frame_hashes'][idx]
+            require(hrec['rgba_sha256'] == expected_rgba
+                    and hrec['resolved_sha256'] == expected_res
+                    and hrec['depth_sha256'] == expected_dep,
+                    'MODEL_AB_CROSS_POLICY_HASH_MISMATCH')
+            frec = variants[pol]['frame_timings'][idx]
+            require(frec['projected_triangles'] == expected_proj
+                    and frec['clipped_input_triangles'] == expected_clip
+                    and frec['culled_input_triangles'] == expected_cull,
+                    'MODEL_AB_PROJECTION_PARITY')
+    last_hashes = variants[anchor_pol]['frame_hashes'][-1]
+    require(resolved_sha256 == last_hashes['resolved_sha256']
+            and depth_sha256 == last_hashes['depth_sha256'],
+            'MODEL_AB_FINAL_BUFFER_HASH_MISMATCH')
+    receipt.update(
+        response_sha256=hashlib.sha256(raw).hexdigest(),
+        frame_sha256=frame_sha256,
+        final_resolved_sha256=resolved_sha256,
+        final_depth_sha256=depth_sha256,
+    )
+    return dict(receipt=receipt, frames=frames, resolved=resolved, depth=depth)
+

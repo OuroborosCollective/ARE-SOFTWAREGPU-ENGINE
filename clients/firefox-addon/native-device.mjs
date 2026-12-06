@@ -2,6 +2,89 @@ export const SCHEMA = "are.firefox-native-device.v1";
 export const HOST_NAME = "space.arelogic.softwaregpu";
 const SHA = /^[0-9a-f]{64}$/;
 const encoder = new TextEncoder();
+export function pendingPlatformState() {
+  return {
+    status: "pending",
+    supported: false,
+    os: null,
+    arch: null,
+    deviceState: "checking",
+    pillText: "Checking platform…",
+    statusText: "Checking browser platform compatibility before offering native companion connection.",
+    offerInstall: false,
+  };
+}
+export function classifyNativePlatform(info) {
+  const os = typeof info?.os === "string" ? info.os.trim().toLowerCase() : "";
+  const arch = typeof info?.arch === "string" && info.arch.trim() ? info.arch.trim() : null;
+  if (!os) {
+    return {
+      status: "detection-failed",
+      supported: false,
+      os: null,
+      arch,
+      deviceState: "error",
+      pillText: "Platform check unavailable",
+      statusText: "Could not verify browser platform compatibility. Native companion setup is disabled; browser diagnostics remain usable.",
+      offerInstall: false,
+    };
+  }
+  if (os === "android") {
+    return {
+      status: "unsupported-android",
+      supported: false,
+      os,
+      arch,
+      deviceState: "unsupported",
+      pillText: "Android unsupported",
+      statusText: "Native companion rendering is unavailable on Firefox for Android because standard Android extensions do not support external native messaging. This release requires the Linux desktop companion; browser diagnostics remain usable. The future ARE browser is a separate Android application.",
+      offerInstall: false,
+    };
+  }
+  if (os !== "linux") {
+    return {
+      status: "unsupported-os",
+      supported: false,
+      os,
+      arch,
+      deviceState: "unsupported",
+      pillText: "Linux desktop required",
+      statusText: `Native companion rendering in this release requires the Linux desktop companion (detected platform: ${os}). Browser diagnostics remain usable.`,
+      offerInstall: false,
+    };
+  }
+  return {
+    status: "supported",
+    supported: true,
+    os,
+    arch,
+    deviceState: "disconnected",
+    pillText: "Device disconnected",
+    statusText: "No renderer has executed in this session.",
+    offerInstall: true,
+  };
+}
+export async function resolveNativePlatform(runtime, timeoutMs = 3000) {
+  if (typeof runtime?.getPlatformInfo !== "function") {
+    return classifyNativePlatform(null);
+  }
+  let timer = null;
+  try {
+    const info = await Promise.race([
+      Promise.resolve().then(() => runtime.getPlatformInfo()),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("PLATFORM_DETECTION_TIMEOUT")), Math.max(1, timeoutMs));
+      }),
+    ]);
+    return classifyNativePlatform(info);
+  } catch (error) {
+    const base = classifyNativePlatform(null);
+    const detail = String(error?.message || error || "").slice(0, 120);
+    return detail ? { ...base, statusText: `${base.statusText} (${detail})` } : base;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
 export async function sha256(bytes) {
   return [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map(x => x.toString(16).padStart(2, "0")).join("");
 }
@@ -75,6 +158,7 @@ export class NativeDeviceConnection {
   }
   async connect() {
     if (this.port) throw new Error("DEVICE_ALREADY_CONNECTED");
+    if (typeof this.runtime?.connectNative !== "function") throw new Error("NATIVE_MESSAGING_UNAVAILABLE");
     this.port = this.runtime.connectNative(HOST_NAME);
     const currentPort = this.port, generation = ++this.generation;
     currentPort.onMessage.addListener(message => {

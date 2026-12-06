@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import express from "express";
 import type { NextFunction, Request, Response } from "express";
 import { BACKENDS, TEST_PRESETS, isNativeCppAvailable, runRenderJob } from "./src/cpuRasterizer.ts";
+import { configuredLearner } from "./src/learning.ts";
+import { getProceduralArenaGlb, isValidArenaAssetAlias } from "./src/proceduralGlb.ts";
 import { GPUCommandDispatcher, VirtualGPU } from "./src/virtualGpu.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -92,6 +94,34 @@ app.get("/api/v1/evidence", (_req, res) => {
   });
 });
 
+// Live SQLite learning weights & measurement samples
+app.get("/api/v1/learning/status", (_req, res) => {
+  const learner = configuredLearner();
+  if (!learner) {
+    res.json({ enabled: false, database: null, profiles: [] });
+    return;
+  }
+  res.json({
+    enabled: true,
+    apply_only: learner.applyOnly,
+    database: learner.dbPath,
+    profiles: learner.status(),
+  });
+});
+
+app.get("/api/v1/learning/samples", (req, res) => {
+  const learner = configuredLearner();
+  if (!learner) {
+    res.json({ enabled: false, samples: [] });
+    return;
+  }
+  const limit = Number(req.query.limit ?? 25);
+  res.json({
+    enabled: true,
+    samples: learner.samples(Number.isFinite(limit) ? limit : 25),
+  });
+});
+
 // VirtualGPU HTTP compute/graphics/game API routes
 const apiMethods: Record<string, string> = {
   "/api/v1/compute/gemm": "gemm",
@@ -122,10 +152,6 @@ app.post("/rpc", optionalBearerAuth, (req, res) => {
     return;
   }
   const method = String(doc.method || "");
-  if (method.startsWith("vulkan_") || method.startsWith("android_") || method.startsWith("native_")) {
-    res.status(501).json({ error: "Not yet migrated" });
-    return;
-  }
   try {
     const result = dispatcher.handleRequest(method, (doc.params ?? {}) as Record<string, unknown>);
     res.json({ jsonrpc: "2.0", result, id: doc.id ?? null });
@@ -153,6 +179,27 @@ app.get("/config", (_req, res) => {
 
 // Serve existing Three.js Reference Arena at /arena and /reference_arena
 const arenaDir = path.join(__dirname, "reference_arena");
+app.get(["/arena/assets/:file", "/reference_arena/assets/:file"], (req, res, next) => {
+  const file = String(req.params.file || "");
+  if (!file.endsWith(".glb")) {
+    next();
+    return;
+  }
+  const diskPath = path.join(arenaDir, "assets", path.basename(file));
+  if (fs.existsSync(diskPath)) {
+    res.type("model/gltf-binary").sendFile(diskPath);
+    return;
+  }
+  const alias = file.slice(0, -4);
+  if (!isValidArenaAssetAlias(alias)) {
+    res.status(404).json({ error: "ASSET_NOT_FOUND" });
+    return;
+  }
+  const glb = getProceduralArenaGlb(alias);
+  res.setHeader("Content-Type", "model/gltf-binary");
+  res.setHeader("Cache-Control", "public, max-age=3600");
+  res.send(glb);
+});
 app.use("/arena", express.static(arenaDir));
 app.use("/reference_arena", express.static(arenaDir));
 

@@ -4,8 +4,17 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  bucket,
+  configuredLearner,
+  implementationId,
+  measuredBytes,
+  scopeKey,
+} from "./learning.ts";
+import type { LearningReceipt } from "./learning.ts";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 const NATIVE_CLI_PATH = path.resolve(__dirname, "..", "native", "build", "are_raster_cli");
 
 export type RenderBackend = "tiles" | "tiles-plan" | "bands" | "native-cpp";
@@ -358,6 +367,7 @@ export class Framebuffer {
   readonly height: number;
   readonly colorBuffer: Uint8Array;
   readonly depthBuffer: Float32Array;
+  lastExportLearningReceipt: LearningReceipt | null = null;
 
   constructor(width: number, height: number) {
     this.width = width;
@@ -365,6 +375,13 @@ export class Framebuffer {
     this.colorBuffer = new Uint8Array(width * height * 4);
     this.depthBuffer = new Float32Array(width * height);
     this.depthBuffer.fill(1.0);
+  }
+
+  clone(): Framebuffer {
+    const copy = new Framebuffer(this.width, this.height);
+    copy.colorBuffer.set(this.colorBuffer);
+    copy.depthBuffer.set(this.depthBuffer);
+    return copy;
   }
 
   clear(r = 16, g = 25, b = 38, a = 255, depth = 1.0): void {
@@ -396,14 +413,10 @@ export class Framebuffer {
     return count;
   }
 
-  toBmpBytes(): Buffer {
+  private writeBmpHeaders(buf: Buffer, imgSize: number): void {
     const w = this.width;
     const h = this.height;
-    const rowStride = (w * 3 + 3) & ~3;
-    const imgSize = rowStride * h;
     const fileSize = 54 + imgSize;
-    const buf = Buffer.alloc(fileSize);
-
     buf.write("BM", 0, 2, "ascii");
     buf.writeUInt32LE(fileSize, 2);
     buf.writeUInt16LE(0, 6);
@@ -421,6 +434,19 @@ export class Framebuffer {
     buf.writeUInt32LE(2835, 42);
     buf.writeUInt32LE(0, 46);
     buf.writeUInt32LE(0, 50);
+  }
+
+  toBmpBytes(): Buffer {
+    return this.toBmpBytesReference();
+  }
+
+  toBmpBytesReference(): Buffer {
+    const w = this.width;
+    const h = this.height;
+    const rowStride = (w * 3 + 3) & ~3;
+    const imgSize = rowStride * h;
+    const buf = Buffer.alloc(54 + imgSize);
+    this.writeBmpHeaders(buf, imgSize);
 
     for (let row = 0; row < h; row++) {
       const srcY = h - 1 - row;
@@ -435,6 +461,46 @@ export class Framebuffer {
       }
     }
     return buf;
+  }
+
+  toBmpBytesCandidate(): Buffer {
+    const w = this.width;
+    const h = this.height;
+    const rowStride = (w * 3 + 3) & ~3;
+    const imgSize = rowStride * h;
+    const buf = Buffer.allocUnsafe(54 + imgSize);
+    buf.fill(0, 54);
+    this.writeBmpHeaders(buf, imgSize);
+
+    const color = this.colorBuffer;
+    const rowBytes = w * 4;
+    for (let row = 0; row < h; row++) {
+      let src = (h - 1 - row) * rowBytes;
+      let dst = 54 + row * rowStride;
+      const end = src + rowBytes;
+      while (src < end) {
+        buf[dst] = color[src + 2];
+        buf[dst + 1] = color[src + 1];
+        buf[dst + 2] = color[src];
+        src += 4;
+        dst += 3;
+      }
+    }
+    return buf;
+  }
+
+  toBmpBytesWithLearning(): Buffer {
+    const { bytes, receipt } = measuredBytes(
+      "bmp-byte-export",
+      this.width,
+      this.height,
+      this.colorBuffer.byteLength,
+      () => this.toBmpBytesReference(),
+      () => this.toBmpBytesCandidate(),
+      __filename
+    );
+    this.lastExportLearningReceipt = receipt;
+    return bytes;
   }
 }
 
@@ -786,6 +852,10 @@ export function runRenderJob(input: RenderJobInput): RenderJobResponse {
   const coveredList: number[] = [];
   let surfacePlan: Record<string, unknown> | null = null;
   let nativeReceipt: Record<string, unknown> | null = null;
+  let rasterLearningReceipt: LearningReceipt | null = null;
+
+  const learner = configuredLearner();
+  const implHash = implementationId(__filename);
 
   const totalCpuStart = process.cpuUsage();
 
@@ -794,11 +864,63 @@ export function runRenderJob(input: RenderJobInput): RenderJobResponse {
     const t0 = process.hrtime.bigint();
     const c0 = process.cpuUsage();
     const prepared = prepareTriangles(clipVerts, orientedFaces, pixels, pixels);
-    if (backend === "native-cpp") {
+
+    if (learner) {
+      if (backend === "native-cpp") {
+        const key = scopeKey({
+          stage: "raster",
+          implementation: implHash,
+          backend,
+          variant: null,
+          width: bucket(pixels),
+          height: bucket(pixels),
+          triangles: bucket(prepared.length),
+          tile: 32,
+          workers: 1,
+        });
+        const { result, receipt } = learner.execute(key, () => rasterizeNativeCpp(fb, prepared));
+        nativeReceipt = result;
+        rasterLearningReceipt = receipt;
+      } else {
+        const variant = backend === "tiles" ? "batch-first" : "double-tile";
+        const key = scopeKey({
+          stage: "raster",
+          implementation: implHash,
+          backend,
+          variant,
+          width: bucket(pixels),
+          height: bucket(pixels),
+          triangles: bucket(prepared.length),
+          tile: 32,
+          workers: 1,
+        });
+        const { receipt } = learner.execute(
+          key,
+          (alternative) => {
+            const target = fb.clone();
+            if (backend === "tiles") {
+              const chosenBackend: RenderBackend = alternative ? "tiles-plan" : "tiles";
+              surfacePlan = rasterizePrepared(target, prepared, chosenBackend, 32);
+            } else {
+              const tile = alternative ? 16 : 32;
+              surfacePlan = rasterizePrepared(target, prepared, backend, tile);
+            }
+            return target;
+          },
+          (outFb) => outFb.stateSha256(),
+          (outFb) => {
+            fb.colorBuffer.set(outFb.colorBuffer);
+            fb.depthBuffer.set(outFb.depthBuffer);
+          }
+        );
+        rasterLearningReceipt = receipt;
+      }
+    } else if (backend === "native-cpp") {
       nativeReceipt = rasterizeNativeCpp(fb, prepared);
     } else {
       surfacePlan = rasterizePrepared(fb, prepared, backend, 32);
     }
+
     const cDelta = process.cpuUsage(c0);
     const wallMs = Number(process.hrtime.bigint() - t0) / 1e6;
     const cpuMs = (cDelta.user + cDelta.system) / 1000;
@@ -816,7 +938,7 @@ export function runRenderJob(input: RenderJobInput): RenderJobResponse {
     throw new Error("REPLAY_IMAGE_HASH_MISMATCH_OR_EMPTY");
   }
 
-  const bmpBytes = fb.toBmpBytes();
+  const bmpBytes = fb.toBmpBytesWithLearning();
   const imageSha = sha256Hex(bmpBytes);
   const sortedWall = [...samples].map((s) => s.wall_ms).sort((a, b) => a - b);
   const medianWallMs = sortedWall[Math.floor(sortedWall.length / 2)];
@@ -840,6 +962,8 @@ export function runRenderJob(input: RenderJobInput): RenderJobResponse {
         ? "ARE native-cpp C++17 (are::raster::draw) / flat color / geometry only"
         : `ARE ${backend} CPU / flat color / geometry only (Node.js runtime)`,
     texture_pbr_equivalence: false,
+    raster_learning: rasterLearningReceipt,
+    export_learning: fb.lastExportLearningReceipt,
     fixture: {
       kind: "procedural",
       seed,

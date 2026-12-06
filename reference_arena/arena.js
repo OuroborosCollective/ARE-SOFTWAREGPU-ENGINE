@@ -144,6 +144,20 @@ async function loadSpec(spec) {
   actors.set(spec.alias, {mixer, object, clips:gltf.animations.map(clip => clip.name)});
 }
 
+const fpsEl = document.querySelector('#fps');
+const trianglesEl = document.querySelector('#triangles');
+
+function setMetricText(el, nextText) {
+  if (!el || el.textContent === nextText) return;
+  el.classList.add('is-updating');
+  requestAnimationFrame(() => {
+    el.textContent = nextText;
+    requestAnimationFrame(() => {
+      el.classList.remove('is-updating');
+    });
+  });
+}
+
 async function initialize() {
   const results = await Promise.allSettled(specs.map(loadSpec));
   const failures = results.map((result, i) => result.status === 'rejected' ? `${specs[i].alias}: ${result.reason?.message || result.reason}` : null).filter(Boolean);
@@ -155,7 +169,7 @@ async function initialize() {
   } else {
     state.textContent = '6/6 GLB-Modelle geladen';
   }
-  document.querySelector('#triangles').textContent = `${Math.round(totalTriangles).toLocaleString('de-DE')} Dreiecke`;
+  setMetricText(trianglesEl, `${Math.round(totalTriangles).toLocaleString('de-DE')} Dreiecke`);
   document.querySelector('#play-toggle').disabled = ![...actors.values()].some(actor => actor.mixer);
 }
 
@@ -184,7 +198,7 @@ renderer.setAnimationLoop(() => {
   const now = performance.now();
   if (now-lastFpsRead >= 700) {
     const fps = Math.round(frameCount*1000/(now-lastFpsRead));
-    document.querySelector('#fps').textContent = `${fps} FPS`;
+    setMetricText(fpsEl, `${fps} FPS`);
     frameCount = 0;
     lastFpsRead = now;
   }

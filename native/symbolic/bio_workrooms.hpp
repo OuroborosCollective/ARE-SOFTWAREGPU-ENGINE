@@ -15,6 +15,8 @@ constexpr BioPolicy bio_policies[]={
     {"reuse",false,true,false,false},
     {"frontier",false,false,true,false},
     {"checkpoints",false,false,false,true},
+    {"locality+reuse",true,true,false,false},
+    {"locality+frontier",true,false,true,false},
     {"combined",true,true,true,true},
     {"without-locality",false,true,true,true},
     {"without-reuse",true,false,true,true},

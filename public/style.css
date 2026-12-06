@@ -223,6 +223,12 @@ select {
   padding: 6px 0;
 }
 
+.receipt-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
 .json-box {
   margin: 8px 0 0;
   padding: 12px;
@@ -275,6 +281,124 @@ code {
   padding: 1px 5px;
   border-radius: 4px;
   font-size: 0.92em;
+}
+
+.ui-tabs {
+  display: flex;
+  gap: 8px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 10px;
+}
+
+.tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tab-btn:hover {
+  background: var(--code-bg);
+  color: var(--text);
+}
+
+.tab-btn.active {
+  background: var(--cyan);
+  border-color: var(--cyan);
+  color: #ffffff;
+}
+
+.tab-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.12);
+}
+
+.tab-btn.active .tab-count {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.history-panel {
+  display: grid;
+  gap: 14px;
+}
+
+.history-header h4 {
+  margin: 0 0 4px;
+  font-size: 15px;
+}
+
+.history-empty {
+  padding: 20px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  background: var(--code-bg);
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.history-list {
+  display: grid;
+  gap: 10px;
+}
+
+.history-item {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  background: var(--code-bg);
+  display: grid;
+  gap: 6px;
+}
+
+.history-item-top {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.history-time {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.history-hash-row {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.history-hash-row code {
+  display: inline-block;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  padding: 2px 6px;
+  word-break: break-all;
+}
+
+#panel-lab {
+  display: grid;
+  gap: 18px;
+}
+
+#panel-lab[hidden],
+.history-panel[hidden] {
+  display: none;
 }
 
 @media (max-width: 840px) {

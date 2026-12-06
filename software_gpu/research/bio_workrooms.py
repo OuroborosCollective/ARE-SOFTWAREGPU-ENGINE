@@ -9,7 +9,8 @@ import sys
 from .native_symbolic import FLAGS, NATIVE, compiler
 from .workrooms import encode_request, decode_response
 
-POLICIES = ('baseline', 'locality', 'reuse', 'frontier', 'checkpoints', 'combined',
+POLICIES = ('baseline', 'locality', 'reuse', 'frontier', 'checkpoints',
+            'locality+reuse', 'locality+frontier', 'combined',
             'without-locality', 'without-reuse', 'without-frontier', 'without-checkpoints')
 BASELINE_COMMIT = '87ff610cd9419dd4b465e60bc19eb367a6b1a8f2'
 BASELINE_SOURCE_SHA256 = '8645f2f2bc824107ecf9f7e80c155b84622f099c0aacb0c4870d580ba91b48ca'
@@ -67,7 +68,7 @@ def validate_bio_receipt(receipt, policy, workers, repeats):
             receipt.get('baseline_workers') != workers or receipt.get('warmups') != 3 or
             receipt.get('paired_order') != 'alternating-baseline-first' or
             receipt.get('frontier_shared_stage_interval') is not
-            (policy in ('frontier', 'combined', 'without-locality', 'without-reuse', 'without-checkpoints'))):
+            (policy in ('frontier', 'locality+frontier', 'combined', 'without-locality', 'without-reuse', 'without-checkpoints'))):
         raise ValueError('ROOM_BIO_RESPONSE_POLICY')
     for field in ('samples_ms', 'cpu_samples_ms', 'baseline_samples_ms', 'baseline_cpu_samples_ms'):
         values = receipt.get(field)

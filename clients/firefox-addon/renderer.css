@@ -25,7 +25,13 @@ h1 { margin: 0 0 10px; font-size: clamp(24px, 3.2vw, 39px); font-weight: 580; le
 .device-pill::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #767b86; margin-right: 7px; }
 .device-pill[data-state="connected"] { border-color: #37594c; color: #a4dac1; }
 .device-pill[data-state="connected"]::before { background: #81c5a4; }
+.device-pill[data-state="checking"] { border-color: #46536b; color: #b9c8e2; }
+.device-pill[data-state="checking"]::before { background: #8aa7db; }
+.device-pill[data-state="unsupported"],
 .device-pill[data-state="error"] { color: #e6b1a3; border-color: #765248; }
+.device-pill[data-state="unsupported"]::before,
+.device-pill[data-state="error"]::before { background: #d68d7a; }
+.platform-notice { margin: 10px 0 12px; padding: 10px 12px; border: 1px solid #765248; border-radius: 8px; background: #221918; color: #ecc0b3; font-size: 11px; line-height: 1.55; }
 .workspace { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 22px; align-items: start; }
 .controls { background: #18191c; border: 1px solid #2c2e34; border-radius: 12px; padding: 0 22px; }
 .controls section { padding: 21px 0; }

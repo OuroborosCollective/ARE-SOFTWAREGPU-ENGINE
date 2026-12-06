@@ -33,14 +33,21 @@ The existing ARE C++ rasterizer computes the image on the CPU. The extension
 checks the returned pixels and reads back the displayed canvas before enabling
 PNG and evidence export.
 
-The companion is required for native rendering. Firefox asks for the optional
-permission to communicate with local programs only after **Connect & allow
-local rendering** is selected, beside the explanation of the local numeric transfer.
-While connected, camera and model changes send another bounded render request.
-**Disconnect** stops subsequent requests. Missing companions and denied permissions remain
-unavailable states. This preview supports bounded vertex-color geometry at up
-to 256 × 256, not imported textures, PBR materials or arbitrary shader programs.
-It does not replace Firefox's WebGPU adapter or install a system GPU driver.
+The companion is required for native rendering and targets Linux desktop Firefox.
+Before enabling **Connect & allow local rendering**, the extension checks
+`runtime.getPlatformInfo`: on Firefox for Android and other unsupported platforms
+(or if platform detection fails), native connection stays disabled without
+requesting `nativeMessaging` or recommending companion installation, while
+**Browser diagnostics** remains usable and any future ARE Android browser is
+identified as a separate application. On Linux desktop, Firefox asks for the
+optional permission to communicate with local programs only after **Connect &
+allow local rendering** is selected, beside the explanation of the local numeric
+transfer. While connected, camera and model changes send another bounded render
+request. **Disconnect** stops subsequent requests. Missing companions and denied
+permissions remain unavailable states. This preview supports bounded
+vertex-color geometry at up to 256 × 256, not imported textures, PBR materials or
+arbitrary shader programs. It does not replace Firefox's WebGPU adapter or
+install a system GPU driver.
 
 **Browser diagnostics** retains the separate WebGL/WebGPU shader and full-pixel
 checks. Those browser results do not identify the ARE native engine.

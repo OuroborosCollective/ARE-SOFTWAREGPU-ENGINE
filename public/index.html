@@ -28,6 +28,12 @@
       wiederholt den Lauf dreimal und prüft dessen digitale Prüfsumme (SHA-256).
     </p>
 
+    <div class="ui-tabs" role="tablist" aria-label="CPU-Testlabor Ansichten">
+      <button id="tab-lab" type="button" role="tab" aria-selected="true" aria-controls="panel-lab" class="tab-btn active">CPU-Testlabor</button>
+      <button id="tab-history" type="button" role="tab" aria-selected="false" aria-controls="panel-history" class="tab-btn">History <span id="history-count" class="tab-count">0</span></button>
+    </div>
+
+    <div id="panel-lab" role="tabpanel" aria-labelledby="tab-lab">
     <div class="grid">
       <section class="card controls-col">
         <div class="field">
@@ -80,10 +86,22 @@
 
         <details class="accordion">
           <summary>Technische Prüfdaten und SHA-256</summary>
+          <div class="receipt-actions">
+            <button id="download-report-btn" type="button" class="secondary-btn">Download Report</button>
+          </div>
           <pre id="receipt-json" class="json-box">{}</pre>
         </details>
       </section>
     </div>
+
+    <section class="card">
+      <div class="image-header">
+        <h4>Lernpfade &amp; Weights (SQLite <code>learning-v1.sqlite3</code>)</h4>
+        <button id="refresh-learning-btn" type="button" class="secondary-btn">Weights aktualisieren</button>
+      </div>
+      <p id="learning-summary" class="gpu-summary">Lade Lernpfad-Status …</p>
+      <pre id="learning-json" class="json-box compact">{}</pre>
+    </section>
 
     <section class="card secondary-grid">
       <div>
@@ -104,6 +122,19 @@
           über <code>g++ -std=c++17 -O3 -fno-fast-math -ffp-contract=off</code> ausgeführt.
         </p>
       </div>
+    </section>
+    </div>
+
+    <section id="panel-history" class="card history-panel" role="tabpanel" aria-labelledby="tab-history" hidden>
+      <div class="image-header history-header">
+        <div>
+          <h4>Render-Verlauf (letzte 10 Läufe)</h4>
+          <p class="info">Lokal im Browser gespeichert aus verifizierten <code>/api/v1/render-job</code>-Antworten.</p>
+        </div>
+        <button id="clear-history-btn" type="button" class="secondary-btn" disabled>Verlauf leeren</button>
+      </div>
+      <div id="history-empty" class="history-empty">Noch keine Render-Läufe aufgezeichnet. Starte einen Test im Tab <strong>CPU-Testlabor</strong>.</div>
+      <div id="history-list" class="history-list" hidden></div>
     </section>
   </div>
 

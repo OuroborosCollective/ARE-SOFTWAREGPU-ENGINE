@@ -287,10 +287,15 @@ Der Paketbuild signiert und veröffentlicht nichts; die vorhandene
 Entwicklungsversion `0.1.0` ist keine neue Store-Freigabe.
 
 Nach Installation der lokal gebauten Erweiterung führt deren Toolbaraktion ins
-Render Studio. Dort wird der lokale Renderer per Benutzerklick verbunden, ein
-bereitgestelltes Modell oder eine triangulierte OBJ-Datei gewählt und die Ansicht
-gerendert. Ein fehlender Host, eine verweigerte Berechtigung und eine nicht
-unterstützte Plattform bleiben sichtbare Fehlerzustände. Die Exportfunktionen
+Render Studio. Vor jeder Berechtigungs- oder Hostanfrage prüft die Seite
+`browser.runtime.getPlatformInfo()`. Unter Android oder auf anderen nicht
+unterstützten Plattformen sowie bei fehlgeschlagener Plattformprüfung bleibt die
+Verbindungsschaltfläche deaktiviert, es wird keine Companion-Installation empfohlen
+und die Browserdiagnose bleibt nutzbar; ein künftiger ARE-Android-Browser ist eine
+eigene Anwendung. Unter Desktop-Linux wird der lokale Renderer per Benutzerklick
+verbunden, ein bereitgestelltes Modell oder eine triangulierte OBJ-Datei gewählt und
+die Ansicht gerendert. Ein fehlender Host, eine verweigerte Berechtigung und eine
+nicht unterstützte Plattform bleiben sichtbare Fehlerzustände. Die Exportfunktionen
 werden erst für ein tatsächlich geprüftes Bild freigegeben.
 
 ## Primärquellen

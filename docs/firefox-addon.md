@@ -56,8 +56,11 @@ installation ends when Firefox restarts. A signed AMO release is a separate
 publication step; the repository's package builder does not sign or publish.
 
 No account, server, API key or content script is required. Browser diagnostics
-need no optional permission. Native CPU rendering needs the explicit
-`nativeMessaging` grant and an independently installed companion.
+need no optional permission. Native CPU rendering targets desktop Linux, checks
+`browser.runtime.getPlatformInfo()` before offering connection (disabling native
+setup on Android without recommending companion installation, while identifying
+the future ARE Android browser as a separate application), and needs the
+explicit `nativeMessaging` grant plus an independently installed Linux companion.
 The add-on makes no diagnostic network request. Repository and project links
 open only when the user selects them. See [privacy details](firefox-addon-privacy.md).
 
