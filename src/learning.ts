@@ -147,6 +147,176 @@ export class LearningModel {
   }
 }
 
+export interface LearningMetrics {
+  active_path: "candidate" | "reference" | "blocked";
+  evidence_state:
+    | "verified-active"
+    | "blocked-fallback"
+    | "probing"
+    | "verified-reference-kept"
+    | "observe-only";
+  verified_pairs: number;
+  min_pairs: number;
+  recent_wins_count: number;
+  gain_threshold_pct: number;
+  reference_ms: number | null;
+  candidate_ms: number | null;
+  time_saved_ms: number | null;
+  improvement_pct: number | null;
+  speedup_factor: number | null;
+}
+
+function roundMetric(value: number, digits = 3): number {
+  const scale = 10 ** digits;
+  return Math.round(value * scale) / scale;
+}
+
+export function summarizeLearningModel(model: LearningModel): LearningMetrics {
+  const prefersCandidate = model.prefersCandidate();
+  const activePath: LearningMetrics["active_path"] = model.blocked
+    ? "blocked"
+    : prefersCandidate
+      ? "candidate"
+      : "reference";
+
+  let evidenceState: LearningMetrics["evidence_state"] = "observe-only";
+  if (model.blocked) {
+    evidenceState = "blocked-fallback";
+  } else if (prefersCandidate) {
+    evidenceState = "verified-active";
+  } else if (model.pairs >= MIN_PAIRS) {
+    evidenceState = "verified-reference-kept";
+  } else if (model.pairs > 0) {
+    evidenceState = "probing";
+  }
+
+  const refMs =
+    model.reference_ns !== null && Number.isFinite(model.reference_ns)
+      ? roundMetric(model.reference_ns / 1e6, 3)
+      : null;
+  const candMs =
+    model.candidate_ns !== null && Number.isFinite(model.candidate_ns)
+      ? roundMetric(model.candidate_ns / 1e6, 3)
+      : null;
+
+  let timeSavedMs: number | null = null;
+  let improvementPct: number | null = null;
+  let speedupFactor: number | null = null;
+
+  if (
+    model.pairs > 0 &&
+    model.reference_ns !== null &&
+    model.candidate_ns !== null &&
+    model.reference_ns > 0 &&
+    model.candidate_ns > 0
+  ) {
+    timeSavedMs = roundMetric((model.reference_ns - model.candidate_ns) / 1e6, 3);
+    improvementPct = roundMetric(
+      ((model.reference_ns - model.candidate_ns) / model.reference_ns) * 100,
+      1
+    );
+    speedupFactor = roundMetric(model.reference_ns / model.candidate_ns, 2);
+  }
+
+  return {
+    active_path: activePath,
+    evidence_state: evidenceState,
+    verified_pairs: model.pairs,
+    min_pairs: MIN_PAIRS,
+    recent_wins_count: popcount4(model.recent_wins),
+    gain_threshold_pct: 10,
+    reference_ms: refMs,
+    candidate_ms: candMs,
+    time_saved_ms: timeSavedMs,
+    improvement_pct: improvementPct,
+    speedup_factor: speedupFactor,
+  };
+}
+
+export interface LearningStatusSummary {
+  total_scopes: number;
+  total_runs: number;
+  total_pairs: number;
+  candidate_active_scopes: number;
+  verified_reference_scopes: number;
+  probing_scopes: number;
+  observe_only_scopes: number;
+  blocked_scopes: number;
+  best_improvement_pct: number | null;
+  best_time_saved_ms: number | null;
+  best_scope_label: string | null;
+}
+
+export function summarizeLearningProfiles(
+  profiles: Array<Record<string, unknown>>
+): LearningStatusSummary {
+  let totalRuns = 0;
+  let totalPairs = 0;
+  let candidateActive = 0;
+  let verifiedReference = 0;
+  let probing = 0;
+  let observeOnly = 0;
+  let blocked = 0;
+  let bestPct: number | null = null;
+  let bestSavedMs: number | null = null;
+  let bestLabel: string | null = null;
+
+  for (const profile of profiles) {
+    totalRuns += Number(profile.runs || 0);
+    totalPairs += Number(profile.pairs || 0);
+    const metrics = profile.metrics as LearningMetrics | undefined;
+    const scope = (profile.scope || {}) as Record<string, unknown>;
+    if (!metrics) continue;
+
+    switch (metrics.evidence_state) {
+      case "verified-active":
+        candidateActive += 1;
+        break;
+      case "blocked-fallback":
+        blocked += 1;
+        break;
+      case "probing":
+        probing += 1;
+        break;
+      case "verified-reference-kept":
+        verifiedReference += 1;
+        break;
+      case "observe-only":
+        observeOnly += 1;
+        break;
+    }
+
+    if (
+      metrics.evidence_state === "verified-active" &&
+      metrics.improvement_pct !== null &&
+      metrics.time_saved_ms !== null
+    ) {
+      if (bestPct === null || metrics.improvement_pct > bestPct) {
+        bestPct = metrics.improvement_pct;
+        bestSavedMs = metrics.time_saved_ms;
+        const stage = String(scope.stage || "raster");
+        const backend = scope.backend ? String(scope.backend) : stage;
+        const width = scope.width ? `${scope.width}px` : "";
+        bestLabel = width ? `${backend} (${width})` : backend;
+      }
+    }
+  }
+
+  return {
+    total_scopes: profiles.length,
+    total_runs: totalRuns,
+    total_pairs: totalPairs,
+    candidate_active_scopes: candidateActive,
+    verified_reference_scopes: verifiedReference,
+    probing_scopes: probing,
+    observe_only_scopes: observeOnly,
+    blocked_scopes: blocked,
+    best_improvement_pct: bestPct,
+    best_time_saved_ms: bestSavedMs,
+    best_scope_label: bestLabel,
+  };
+}
+
 export interface LearningReceipt {
   scope: Record<string, unknown>;
   outcome: string;
@@ -154,6 +324,7 @@ export interface LearningReceipt {
   sample_id?: number;
   reference_ns: number | null;
   candidate_ns: number | null;
+  metrics: LearningMetrics;
   model: {
     runs: number;
     pairs: number;
@@ -189,7 +360,7 @@ export class LocalLearner {
 
     fs.mkdirSync(path.dirname(this.dbPath), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(this.dbPath);
-    this.db.exec("PRAGMA busy_timeout = 2000");
+    this.db.exec("PRAGMA busy_timeout = 2000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
 
     const appId = Number((this.db.prepare("PRAGMA application_id").get() as Record<string, unknown>).application_id);
     const userVer = Number((this.db.prepare("PRAGMA user_version").get() as Record<string, unknown>).user_version);
@@ -316,7 +487,11 @@ export class LocalLearner {
       this.db.exec("COMMIT");
       return { sampleId: lastId, model: current };
     } catch (err) {
-      this.db.exec("ROLLBACK");
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // Ignore secondary rollback failure when transaction already aborted.
+      }
       throw err;
     }
   }
@@ -327,7 +502,40 @@ export class LocalLearner {
     fingerprint?: (output: T) => string,
     publish?: (output: T) => void
   ): { result: T; receipt: LearningReceipt } {
-    const model = this.getModel(key);
+    let model: LearningModel;
+    try {
+      model = this.getModel(key);
+    } catch {
+      const refStart = process.hrtime.bigint();
+      const result = run(false);
+      const refElapsed = Math.max(1, Number(process.hrtime.bigint() - refStart));
+      if (publish) {
+        publish(result);
+      }
+      const emptyModel = new LearningModel();
+      return {
+        result,
+        receipt: {
+          scope: JSON.parse(key) as Record<string, unknown>,
+          outcome: "store-unavailable",
+          served: "reference",
+          reference_ns: refElapsed,
+          candidate_ns: null,
+          metrics: summarizeLearningModel(emptyModel),
+          model: {
+            runs: 0,
+            pairs: 0,
+            reference_ns: null,
+            candidate_ns: null,
+            log_gain: null,
+            recent_wins: 0,
+            blocked: false,
+            preferred: "reference",
+          },
+        },
+      };
+    }
+
     let refNs: number | null = null;
     let candNs: number | null = null;
     let refHash: string | null = null;
@@ -406,9 +614,13 @@ export class LocalLearner {
         outcome = useCandidate ? "applied" : "fixed";
       }
     } else {
-      const rec = this.recordSample(key, outcome, served, refNs, candNs, refHash, candHash);
-      sampleId = rec.sampleId;
-      updatedModel = rec.model;
+      try {
+        const rec = this.recordSample(key, outcome, served, refNs, candNs, refHash, candHash);
+        sampleId = rec.sampleId;
+        updatedModel = rec.model;
+      } catch {
+        // Keep served result even if SQLite write encounters transient contention.
+      }
     }
 
     return {
@@ -420,6 +632,7 @@ export class LocalLearner {
         ...(sampleId !== undefined ? { sample_id: sampleId } : {}),
         reference_ns: refNs,
         candidate_ns: candNs,
+        metrics: summarizeLearningModel(updatedModel),
         model: {
           runs: updatedModel.runs,
           pairs: updatedModel.pairs,
@@ -470,8 +683,17 @@ export class LocalLearner {
         recent_wins: m.recent_wins,
         blocked: m.blocked,
         preferred: m.prefersCandidate() ? "candidate" : "reference",
+        metrics: summarizeLearningModel(m),
       };
     });
+  }
+
+  close(): void {
+    try {
+      this.db.close();
+    } catch {
+      // Ignore double-close.
+    }
   }
 
   samples(limit = 50): Record<string, unknown>[] {

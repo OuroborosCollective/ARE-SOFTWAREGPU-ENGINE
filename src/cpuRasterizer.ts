@@ -469,11 +469,11 @@ export class Framebuffer {
     const rowStride = (w * 3 + 3) & ~3;
     const imgSize = rowStride * h;
     const buf = Buffer.allocUnsafe(54 + imgSize);
-    buf.fill(0, 54);
     this.writeBmpHeaders(buf, imgSize);
 
     const color = this.colorBuffer;
     const rowBytes = w * 4;
+    const padBytes = rowStride - w * 3;
     for (let row = 0; row < h; row++) {
       let src = (h - 1 - row) * rowBytes;
       let dst = 54 + row * rowStride;
@@ -484,6 +484,9 @@ export class Framebuffer {
         buf[dst + 2] = color[src];
         src += 4;
         dst += 3;
+      }
+      for (let p = 0; p < padBytes; p++) {
+        buf[dst + p] = 0;
       }
     }
     return buf;
@@ -594,7 +597,12 @@ export function rasterizePrepared(
         }
       }
     }
-    return null;
+    return {
+      policy: `bands-${tileSize}`,
+      tile_size: tileSize,
+      bands: numBands,
+      triangles: triangles.length,
+    };
   }
 
   interface BinnedCandidate {
@@ -605,9 +613,77 @@ export function rasterizePrepared(
     y1: number;
   }
 
+  if (backend === "tiles-plan") {
+    const tilesX = Math.max(1, Math.ceil(w / tileSize));
+    const tilesY = Math.max(1, Math.ceil(h / tileSize));
+    const flatBins: (BinnedCandidate[] | null)[] = new Array(tilesX * tilesY).fill(null);
+    let bboxSamples = 0;
+    let candidatePairs = 0;
+    let activeTiles = 0;
+
+    for (const tri of triangles) {
+      const x0 = Math.max(0, Math.floor(Math.min(tri.s0.x, tri.s1.x, tri.s2.x)));
+      const x1 = Math.min(w - 1, Math.ceil(Math.max(tri.s0.x, tri.s1.x, tri.s2.x)));
+      const y0 = Math.max(0, Math.floor(Math.min(tri.s0.y, tri.s1.y, tri.s2.y)));
+      const y1 = Math.min(h - 1, Math.ceil(Math.max(tri.s0.y, tri.s1.y, tri.s2.y)));
+      if (x0 > x1 || y0 > y1) continue;
+
+      const tx0 = (x0 / tileSize) | 0;
+      const tx1 = (x1 / tileSize) | 0;
+      const ty0 = (y0 / tileSize) | 0;
+      const ty1 = (y1 / tileSize) | 0;
+      candidatePairs += (tx1 - tx0 + 1) * (ty1 - ty0 + 1);
+      bboxSamples += (x1 - x0 + 1) * (y1 - y0 + 1);
+      const entry: BinnedCandidate = { tri, x0, x1, y0, y1 };
+
+      for (let ty = ty0; ty <= ty1; ty++) {
+        const rowOffset = ty * tilesX;
+        for (let tx = tx0; tx <= tx1; tx++) {
+          const idx = rowOffset + tx;
+          let list = flatBins[idx];
+          if (list === null) {
+            list = [];
+            flatBins[idx] = list;
+            activeTiles += 1;
+          }
+          list.push(entry);
+        }
+      }
+    }
+
+    for (let ty = 0; ty < tilesY; ty++) {
+      const tileY0 = ty * tileSize;
+      const tileY1 = Math.min(h - 1, tileY0 + tileSize - 1);
+      const rowOffset = ty * tilesX;
+      for (let tx = 0; tx < tilesX; tx++) {
+        const candidates = flatBins[rowOffset + tx];
+        if (candidates === null) continue;
+        const tileX0 = tx * tileSize;
+        const tileX1 = Math.min(w - 1, tileX0 + tileSize - 1);
+        for (let i = 0; i < candidates.length; i++) {
+          const c = candidates[i];
+          const left = c.x0 > tileX0 ? c.x0 : tileX0;
+          const right = c.x1 < tileX1 ? c.x1 : tileX1;
+          const top = c.y0 > tileY0 ? c.y0 : tileY0;
+          const bottom = c.y1 < tileY1 ? c.y1 : tileY1;
+          if (left <= right && top <= bottom) {
+            shadeTriangleRect(fb, c.tri, left, right, top, bottom);
+          }
+        }
+      }
+    }
+
+    return {
+      policy: "batch-first-v1",
+      tile_size: tileSize,
+      active_tiles: activeTiles,
+      triangles: triangles.length,
+      bbox_samples: bboxSamples,
+      binned_pairs: candidatePairs,
+    };
+  }
+
   const bins = new Map<string, BinnedCandidate[]>();
-  let bboxSamples = 0;
-  let candidatePairs = 0;
 
   for (const tri of triangles) {
     const x0 = Math.max(0, Math.floor(Math.min(tri.s0.x, tri.s1.x, tri.s2.x)));
@@ -620,8 +696,6 @@ export function rasterizePrepared(
     const tx1 = Math.floor(x1 / tileSize);
     const ty0 = Math.floor(y0 / tileSize);
     const ty1 = Math.floor(y1 / tileSize);
-    candidatePairs += (tx1 - tx0 + 1) * (ty1 - ty0 + 1);
-    bboxSamples += (x1 - x0 + 1) * (y1 - y0 + 1);
 
     for (let ty = ty0; ty <= ty1; ty++) {
       for (let tx = tx0; tx <= tx1; tx++) {
@@ -660,16 +734,6 @@ export function rasterizePrepared(
     }
   }
 
-  if (backend === "tiles-plan") {
-    return {
-      policy: "batch-first-v1",
-      tile_size: tileSize,
-      active_tiles: sortedCoords.length,
-      triangles: triangles.length,
-      bbox_samples: bboxSamples,
-      binned_pairs: candidatePairs,
-    };
-  }
   return null;
 }
 
@@ -681,6 +745,22 @@ function f32Edge(ax: number, ay: number, bx: number, by: number, px: number, py:
   return Math.fround(Math.fround(dx1 * dy1) - Math.fround(dy2 * dx2));
 }
 
+let cachedNativeBinary: { size: number; mtimeMs: number; sha256: string } | null = null;
+
+function nativeCliBinarySha256(): string {
+  const stat = fs.statSync(NATIVE_CLI_PATH);
+  if (
+    cachedNativeBinary &&
+    cachedNativeBinary.size === stat.size &&
+    cachedNativeBinary.mtimeMs === stat.mtimeMs
+  ) {
+    return cachedNativeBinary.sha256;
+  }
+  const binarySha256 = sha256Hex(fs.readFileSync(NATIVE_CLI_PATH));
+  cachedNativeBinary = { size: stat.size, mtimeMs: stat.mtimeMs, sha256: binarySha256 };
+  return binarySha256;
+}
+
 function rasterizeNativeCpp(
   fb: Framebuffer,
   triangles: PreparedTriangle[]
@@ -688,8 +768,7 @@ function rasterizeNativeCpp(
   if (!isNativeCppAvailable()) {
     throw new Error("NATIVE_CPP_BINARY_UNAVAILABLE");
   }
-  const binaryBytes = fs.readFileSync(NATIVE_CLI_PATH);
-  const binarySha256 = sha256Hex(binaryBytes);
+  const binarySha256 = nativeCliBinarySha256();
 
   const validTris: { packed: number[]; }[] = [];
   for (const tri of triangles) {
@@ -861,10 +940,12 @@ export function runRenderJob(input: RenderJobInput): RenderJobResponse {
 
   for (let r = 0; r < repeats; r++) {
     fb.clear(16, 25, 38, 255, 1.0);
-    const t0 = process.hrtime.bigint();
+    const tPrep0 = process.hrtime.bigint();
     const c0 = process.cpuUsage();
     const prepared = prepareTriangles(clipVerts, orientedFaces, pixels, pixels);
+    const prepNs = Number(process.hrtime.bigint() - tPrep0);
 
+    let servedRasterNs = 0;
     if (learner) {
       if (backend === "native-cpp") {
         const key = scopeKey({
@@ -881,6 +962,7 @@ export function runRenderJob(input: RenderJobInput): RenderJobResponse {
         const { result, receipt } = learner.execute(key, () => rasterizeNativeCpp(fb, prepared));
         nativeReceipt = result;
         rasterLearningReceipt = receipt;
+        servedRasterNs = receipt.reference_ns ?? 0;
       } else {
         const variant = backend === "tiles" ? "batch-first" : "double-tile";
         const key = scopeKey({
@@ -894,35 +976,43 @@ export function runRenderJob(input: RenderJobInput): RenderJobResponse {
           tile: 32,
           workers: 1,
         });
-        const { receipt } = learner.execute(
+        const { result: servedOutcome, receipt } = learner.execute(
           key,
           (alternative) => {
             const target = fb.clone();
+            let plan: Record<string, unknown> | null = null;
             if (backend === "tiles") {
               const chosenBackend: RenderBackend = alternative ? "tiles-plan" : "tiles";
-              surfacePlan = rasterizePrepared(target, prepared, chosenBackend, 32);
+              plan = rasterizePrepared(target, prepared, chosenBackend, 32);
             } else {
               const tile = alternative ? 16 : 32;
-              surfacePlan = rasterizePrepared(target, prepared, backend, tile);
+              plan = rasterizePrepared(target, prepared, backend, tile);
             }
-            return target;
+            return { fb: target, surfacePlan: plan };
           },
-          (outFb) => outFb.stateSha256(),
-          (outFb) => {
-            fb.colorBuffer.set(outFb.colorBuffer);
-            fb.depthBuffer.set(outFb.depthBuffer);
+          (out) => out.fb.stateSha256(),
+          (out) => {
+            fb.colorBuffer.set(out.fb.colorBuffer);
+            fb.depthBuffer.set(out.fb.depthBuffer);
           }
         );
+        surfacePlan = servedOutcome.surfacePlan;
         rasterLearningReceipt = receipt;
+        servedRasterNs =
+          (receipt.served === "candidate" ? receipt.candidate_ns : receipt.reference_ns) ?? 0;
       }
     } else if (backend === "native-cpp") {
+      const tNat0 = process.hrtime.bigint();
       nativeReceipt = rasterizeNativeCpp(fb, prepared);
+      servedRasterNs = Number(process.hrtime.bigint() - tNat0);
     } else {
+      const tRas0 = process.hrtime.bigint();
       surfacePlan = rasterizePrepared(fb, prepared, backend, 32);
+      servedRasterNs = Number(process.hrtime.bigint() - tRas0);
     }
 
     const cDelta = process.cpuUsage(c0);
-    const wallMs = Number(process.hrtime.bigint() - t0) / 1e6;
+    const wallMs = (prepNs + servedRasterNs) / 1e6;
     const cpuMs = (cDelta.user + cDelta.system) / 1000;
     samples.push({
       wall_ms: Math.round(wallMs * 1000) / 1000,

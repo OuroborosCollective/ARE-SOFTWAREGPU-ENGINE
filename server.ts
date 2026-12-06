@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import express from "express";
 import type { NextFunction, Request, Response } from "express";
 import { BACKENDS, TEST_PRESETS, isNativeCppAvailable, runRenderJob } from "./src/cpuRasterizer.ts";
-import { configuredLearner } from "./src/learning.ts";
+import { configuredLearner, implementationId, summarizeLearningProfiles } from "./src/learning.ts";
 import { getProceduralArenaGlb, isValidArenaAssetAlias } from "./src/proceduralGlb.ts";
 import { GPUCommandDispatcher, VirtualGPU } from "./src/virtualGpu.ts";
 
@@ -94,19 +94,93 @@ app.get("/api/v1/evidence", (_req, res) => {
   });
 });
 
+function annotateLearningProfiles(profiles: Record<string, unknown>[]): Record<string, unknown>[] {
+  const currentRasterImpl = implementationId(path.join(__dirname, "src", "cpuRasterizer.ts"));
+  const annotated = profiles.map((profile) => {
+    const scope = (profile.scope || {}) as Record<string, unknown>;
+    const impl = typeof scope.implementation === "string" ? scope.implementation : "";
+    const isCurrent = impl === currentRasterImpl;
+    return {
+      ...profile,
+      is_current: isCurrent,
+    };
+  });
+  annotated.sort((a, b) => Number(Boolean(b.is_current)) - Number(Boolean(a.is_current)));
+  return annotated;
+}
+
 // Live SQLite learning weights & measurement samples
 app.get("/api/v1/learning/status", (_req, res) => {
   const learner = configuredLearner();
   if (!learner) {
-    res.json({ enabled: false, database: null, profiles: [] });
+    res.json({ enabled: false, database: null, profiles: [], summary: summarizeLearningProfiles([]) });
     return;
   }
+  const profiles = annotateLearningProfiles(learner.status());
   res.json({
     enabled: true,
     apply_only: learner.applyOnly,
     database: learner.dbPath,
-    profiles: learner.status(),
+    profiles,
+    summary: summarizeLearningProfiles(profiles),
   });
+});
+
+app.post("/api/v1/learning/stabilize", (req, res) => {
+  try {
+    const seed = Number(req.body?.seed ?? 686);
+    const pixels = Number(req.body?.pixels ?? 64);
+    const roundsRaw = Number(req.body?.rounds ?? 2);
+    const rounds = Number.isInteger(roundsRaw) && roundsRaw >= 1 && roundsRaw <= 3 ? roundsRaw : 2;
+    if (!Number.isInteger(seed) || seed < 0 || seed >= 2 ** 31) {
+      res.status(400).json({ success: false, error: "SEED_INVALID" });
+      return;
+    }
+    if (pixels !== 64 && pixels !== 128 && pixels !== 256) {
+      res.status(400).json({ success: false, error: "PIXELS_INVALID" });
+      return;
+    }
+
+    const activeBackends = BACKENDS.filter(
+      (b) => b !== "native-cpp" || isNativeCppAvailable()
+    );
+    const results: Record<string, unknown>[] = [];
+    for (const backend of activeBackends) {
+      let lastOutcome: Record<string, unknown> | null = null;
+      for (let round = 0; round < rounds; round++) {
+        const jobResult = runRenderJob({ seed, pixels, backend, repeats: 3 });
+        lastOutcome = jobResult.receipt.outcome as Record<string, unknown>;
+      }
+      if (lastOutcome) {
+        results.push({
+          backend,
+          pixels,
+          seed,
+          rounds,
+          median_wall_ms: lastOutcome.median_wall_ms,
+          replay_hash_sha256: lastOutcome.replay_hash_sha256,
+          covered_pixels: lastOutcome.covered_pixels,
+          raster_learning: lastOutcome.raster_learning,
+          export_learning: lastOutcome.export_learning,
+        });
+      }
+    }
+
+    const learner = configuredLearner();
+    const profiles = learner ? annotateLearningProfiles(learner.status()) : [];
+    res.json({
+      success: true,
+      enabled: Boolean(learner),
+      apply_only: learner ? learner.applyOnly : false,
+      database: learner ? learner.dbPath : null,
+      results,
+      profiles,
+      summary: summarizeLearningProfiles(profiles),
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "STABILIZE_FAILED";
+    res.status(422).json({ success: false, error: message });
+  }
 });
 
 app.get("/api/v1/learning/samples", (req, res) => {

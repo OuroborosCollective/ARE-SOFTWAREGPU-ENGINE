@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ARE SoftwareGPU Engine</title>
+  <meta name="description" content="Deterministic CPU software rasterizer, VirtualGPU compute/graphics API, CPU Testlabor, and Three.js reference arena migrated to Node.js.">
+  <meta property="og:title" content="ARE SoftwareGPU Engine">
+  <meta property="og:description" content="Deterministic CPU software rasterizer, VirtualGPU compute/graphics API, CPU Testlabor, and Three.js reference arena migrated to Node.js.">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <div>
+        <h1>ARE SoftwareGPU · CPU-Testlabor</h1>
+        <h3>Echte Grafiktests, ohne Kommandozeile</h3>
+      </div>
+      <nav class="nav-links">
+        <a href="/" class="nav-link active">CPU-Testlabor</a>
+        <a href="/arena/" class="nav-link">Three.js Referenzarena</a>
+      </nav>
+    </header>
+
+    <p class="intro">
+      Wähle eine Testvorlage und tippe auf <strong>Test starten</strong>.
+      Der Server rendert ein Bild (wahlweise auf dem nativen C++17-ARE-Rasterizer <code>are::raster::draw</code> oder den CPU-Tile-/Band-Backends),
+      wiederholt den Lauf dreimal und prüft dessen digitale Prüfsumme (SHA-256).
+    </p>
+    <div id="android-platform-notice" class="platform-notice" hidden>
+      <strong>Android-Hinweis (Issue #380 / #381):</strong> Standard-Android-Browsererweiterungen unterstützen kein lokales Native Messaging. Reguläre Website-WebGL/WebGPU-Grafik über ARE auf Android erfordert den separaten ARE-Browser (Modified Gecko Engine). Dieses CPU-Testlabor führt seine Rechenjobs serverseitig aus.
+    </div>
+
+    <div class="ui-tabs" role="tablist" aria-label="CPU-Testlabor Ansichten">
+      <button id="tab-lab" type="button" role="tab" aria-selected="true" aria-controls="panel-lab" class="tab-btn active">CPU-Testlabor</button>
+      <button id="tab-history" type="button" role="tab" aria-selected="false" aria-controls="panel-history" class="tab-btn">History <span id="history-count" class="tab-count">0</span></button>
+    </div>
+
+    <div id="panel-lab" role="tabpanel" aria-labelledby="tab-lab">
+    <div class="grid">
+      <section class="card controls-col">
+        <div class="field">
+          <label for="preset">1 · Testvorlage</label>
+          <span class="info">Schnelltest für den ersten Versuch; Native C++17 nutzt direkt <code>native/raster/core.hpp</code>.</span>
+          <select id="preset"></select>
+        </div>
+
+        <p class="section-note"><strong>2 · Optional anpassen</strong> · Die voreingestellten Werte funktionieren ohne Änderung.</p>
+
+        <div class="field">
+          <label for="seed">Testmuster-Nummer</label>
+          <span class="info">Dieselbe Nummer erzeugt dasselbe Ausgangsmuster (0 – 2147483647).</span>
+          <input id="seed" type="number" min="0" max="2147483647" step="1" value="686">
+        </div>
+
+        <div class="field">
+          <label for="pixels">Bildgröße in Pixeln</label>
+          <select id="pixels">
+            <option value="64" selected>64</option>
+            <option value="128">128</option>
+            <option value="256">256</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="backend">CPU-Berechnungsweg</label>
+          <span class="info">Tiles = Standard, Tiles-plan = Forschung, Bands = Referenz, Native-cpp = C++17 Kernel.</span>
+          <select id="backend">
+            <option value="tiles" selected>tiles</option>
+            <option value="tiles-plan">tiles-plan</option>
+            <option value="bands">bands</option>
+            <option value="native-cpp">native-cpp</option>
+          </select>
+        </div>
+
+        <button id="run-btn" type="button" class="primary-btn">3 · Test starten</button>
+        <div id="status-msg" class="status-msg"><strong>Bereit.</strong> Wähle eine Vorlage oder starte den Schnelltest.</div>
+      </section>
+
+      <section class="card output-col">
+        <div class="image-header">
+          <span class="field-title">Tatsächlich auf CPU gerendertes Bild</span>
+          <span id="image-meta" class="image-meta"></span>
+        </div>
+        <div class="image-frame">
+          <img id="render-img" alt="Auf CPU gerendertes Bild" hidden>
+          <div id="image-placeholder" class="placeholder">Noch kein Renderlauf gestartet</div>
+        </div>
+
+        <details class="accordion">
+          <summary>Technische Prüfdaten und SHA-256</summary>
+          <div class="receipt-actions">
+            <button id="download-report-btn" type="button" class="secondary-btn">Download Report</button>
+          </div>
+          <pre id="receipt-json" class="json-box">{}</pre>
+        </details>
+      </section>
+    </div>
+
+    <section class="card trend-card">
+      <div class="image-header">
+        <div>
+          <h4>Performance-Trend · Median Wall MS (letzte 5 Testläufe)</h4>
+          <span class="info">Chronologischer Verlauf der gemessenen Median-Laufzeit in Millisekunden (observational, CPU-only).</span>
+        </div>
+        <span id="trend-summary" class="image-meta">0 / 5 Läufe</span>
+      </div>
+      <div id="trend-chart" class="trend-chart-container"></div>
+    </section>
+
+    <section class="card learning-card">
+      <div class="image-header">
+        <div>
+          <h4>Self-Optimizing &amp; Profile Learning (SQLite <code>learning-v1.sqlite3</code>)</h4>
+          <span class="info">Aktiviert schnellere Kandidaten erst nach mind. 4 SHA-256-identischen A/B-Paaren und &gt;10 % Zeitgewinn; weicht bei Abweichungen sofort auf Referenz zur&uuml;ck.</span>
+        </div>
+        <div class="api-actions">
+          <button id="stabilize-learning-btn" type="button" class="primary-btn compact-btn">Render-Arten &amp; Profile stabilisieren</button>
+          <button id="refresh-learning-btn" type="button" class="secondary-btn">Weights aktualisieren</button>
+        </div>
+      </div>
+      <p id="learning-summary" class="gpu-summary">Lade Lernpfad-Status …</p>
+      <div id="learning-kpis" class="learning-kpis" hidden></div>
+      <div id="learning-table-wrap" class="table-scroll" hidden>
+        <table class="learning-table">
+          <thead>
+            <tr>
+              <th>Render-Art / Stage</th>
+              <th>Aktiver Pfad</th>
+              <th>Zeit (Ref &rarr; Kand / &Delta;)</th>
+              <th>Verbesserung</th>
+              <th>Beleg-Status</th>
+            </tr>
+          </thead>
+          <tbody id="learning-table-body"></tbody>
+        </table>
+      </div>
+      <details class="accordion">
+        <summary>Rohdaten (SQLite Scopes JSON)</summary>
+        <pre id="learning-json" class="json-box compact">{}</pre>
+      </details>
+    </section>
+
+    <section class="card secondary-grid">
+      <div>
+        <h4>VirtualGPU Compute &amp; Graphics API</h4>
+        <div id="gpu-summary" class="gpu-summary">Lade VirtualGPU-Informationen …</div>
+        <div class="api-actions">
+          <button id="test-gemm-btn" type="button" class="secondary-btn">GEMM-Kernel testen (POST /api/v1/compute/gemm)</button>
+          <button id="test-render-btn" type="button" class="secondary-btn">Blinn-Phong-Szene rendern (POST /api/v1/graphics/render)</button>
+        </div>
+        <pre id="api-result" class="json-box compact" hidden></pre>
+      </div>
+      <div>
+        <h4>Grenzen &amp; Hinweis</h4>
+        <p class="limits">
+          Nur prozedurale Testbilder, keine veröffentlichten Original-GLBs,
+          kein Spielserver und kein Nachweis für eine physische GPU.
+          Für die native C++17-Ausführung wird <code>native/raster/core.hpp</code>
+          über <code>g++ -std=c++17 -O3 -fno-fast-math -ffp-contract=off</code> ausgeführt.
+        </p>
+      </div>
+    </section>
+    </div>
+
+    <section id="panel-history" class="card history-panel" role="tabpanel" aria-labelledby="tab-history" hidden>
+      <div class="image-header history-header">
+        <div>
+          <h4>Render-Verlauf (letzte 10 Läufe)</h4>
+          <p class="info">Lokal im Browser gespeichert aus verifizierten <code>/api/v1/render-job</code>-Antworten.</p>
+        </div>
+        <button id="clear-history-btn" type="button" class="secondary-btn" disabled>Verlauf leeren</button>
+      </div>
+      <div id="history-empty" class="history-empty">Noch keine Render-Läufe aufgezeichnet. Starte einen Test im Tab <strong>CPU-Testlabor</strong>.</div>
+      <div id="history-list" class="history-list" hidden></div>
+    </section>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

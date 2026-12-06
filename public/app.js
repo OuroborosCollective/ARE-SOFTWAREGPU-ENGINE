@@ -1,3 +1,5 @@
+import { renderPerformanceTrendChart } from "/vendor/trend-chart.js";
+
 const presetSelect = document.getElementById("preset");
 const seedInput = document.getElementById("seed");
 const pixelsSelect = document.getElementById("pixels");
@@ -14,8 +16,12 @@ const testGemmBtn = document.getElementById("test-gemm-btn");
 const testRenderBtn = document.getElementById("test-render-btn");
 const apiResult = document.getElementById("api-result");
 const learningSummary = document.getElementById("learning-summary");
+const learningKpis = document.getElementById("learning-kpis");
+const learningTableWrap = document.getElementById("learning-table-wrap");
+const learningTableBody = document.getElementById("learning-table-body");
 const learningJson = document.getElementById("learning-json");
 const refreshLearningBtn = document.getElementById("refresh-learning-btn");
+const stabilizeLearningBtn = document.getElementById("stabilize-learning-btn");
 const tabLab = document.getElementById("tab-lab");
 const tabHistory = document.getElementById("tab-history");
 const panelLab = document.getElementById("panel-lab");
@@ -24,6 +30,9 @@ const historyCount = document.getElementById("history-count");
 const historyEmpty = document.getElementById("history-empty");
 const historyList = document.getElementById("history-list");
 const clearHistoryBtn = document.getElementById("clear-history-btn");
+const trendChartContainer = document.getElementById("trend-chart");
+const trendSummary = document.getElementById("trend-summary");
+const androidPlatformNotice = document.getElementById("android-platform-notice");
 
 const HISTORY_STORAGE_KEY = "are.cpuTestlab.renderHistory.v1";
 const MAX_HISTORY_ENTRIES = 10;
@@ -66,9 +75,20 @@ function formatTimestamp(iso) {
   });
 }
 
+function renderTrendView() {
+  const count = Math.min(5, renderHistory.length);
+  if (trendSummary) {
+    trendSummary.textContent = `${count} / 5 Läufe`;
+  }
+  if (!panelLab.hidden) {
+    renderPerformanceTrendChart(trendChartContainer, renderHistory);
+  }
+}
+
 function renderHistoryView() {
   historyCount.textContent = String(renderHistory.length);
   clearHistoryBtn.disabled = renderHistory.length === 0;
+  renderTrendView();
   historyList.replaceChildren();
   if (renderHistory.length === 0) {
     historyEmpty.hidden = false;
@@ -145,26 +165,219 @@ function selectTab(name) {
   tabHistory.classList.toggle("active", showHistory);
   tabHistory.setAttribute("aria-selected", String(showHistory));
   panelHistory.hidden = !showHistory;
+
+  if (!showHistory) {
+    renderTrendView();
+  }
+}
+
+function formatPathLabel(profile) {
+  const scope = profile.scope || {};
+  const metrics = profile.metrics || {};
+  const variant = scope.variant ? String(scope.variant) : null;
+  if (metrics.active_path === "blocked") {
+    return { text: "Blockiert · Referenz-Fallback", cls: "badge-blocked" };
+  }
+  if (metrics.active_path === "candidate") {
+    return {
+      text: variant ? `Kandidat aktiv (${variant})` : "Kandidat aktiv",
+      cls: "badge-active",
+    };
+  }
+  if (metrics.evidence_state === "verified-reference-kept") {
+    return { text: "Referenz aktiv (<10% Gewinn)", cls: "badge-ref" };
+  }
+  if (metrics.evidence_state === "probing") {
+    return { text: "Prüfung (Referenz aktiv)", cls: "badge-probing" };
+  }
+  return { text: "Referenz · Beobachtung", cls: "badge-observe" };
+}
+
+function formatScopeName(profile) {
+  const scope = profile.scope || {};
+  const stage = String(scope.stage || "raster");
+  const backend = scope.backend ? String(scope.backend) : stage;
+  const dims = scope.width && scope.height ? `${scope.width}×${scope.height} px` : "";
+  const variant = scope.variant ? String(scope.variant) : "referenzkern";
+  const implTag =
+    profile.is_current === true
+      ? "aktuell"
+      : typeof scope.implementation === "string"
+        ? `Rev. ${scope.implementation.slice(0, 7)}`
+        : "";
+  const detail = [dims, variant, implTag].filter(Boolean).join(" · ");
+  return { primary: stage === "bmp-byte-export" ? "bmp-byte-export" : backend, detail };
+}
+
+function renderLearningData(data) {
+  if (!data.enabled) {
+    learningSummary.textContent = "Lernpfad deaktiviert (ARE_LEARNING_DB=off).";
+    if (learningKpis) learningKpis.hidden = true;
+    if (learningTableWrap) learningTableWrap.hidden = true;
+    learningJson.textContent = JSON.stringify(data, null, 2);
+    return;
+  }
+
+  const profiles = data.profiles || [];
+  const summary = data.summary || {};
+  const totalRuns = summary.total_runs ?? profiles.reduce((acc, p) => acc + (p.runs || 0), 0);
+  const totalPairs = summary.total_pairs ?? profiles.reduce((acc, p) => acc + (p.pairs || 0), 0);
+  const candidateActive = summary.candidate_active_scopes ?? 0;
+  const blockedCount = summary.blocked_scopes ?? 0;
+
+  learningSummary.textContent =
+    `Aktiv (${data.apply_only ? "apply-only" : "lernen"}): ${profiles.length} Scopes · ` +
+    `${totalRuns} Läufe · ${totalPairs} verifizierte A/B-Paare · DB: ${data.database}`;
+
+  if (learningKpis) {
+    learningKpis.replaceChildren();
+    const topGainText =
+      summary.best_improvement_pct !== null && summary.best_improvement_pct !== undefined
+        ? `+${Number(summary.best_improvement_pct).toFixed(1)} % (−${Number(summary.best_time_saved_ms ?? 0).toFixed(3)} ms)`
+        : "— (≥10 % & 4 Paare nötig)";
+    const kpis = [
+      { label: "Profile / Läufe", value: `${profiles.length} Scopes · ${totalRuns}` },
+      { label: "Aktive Optimierungen", value: `${candidateActive} Kandidat(en) aktiv` },
+      { label: "Belegter Top-Gewinn", value: summary.best_scope_label ? `${topGainText} · ${summary.best_scope_label}` : topGainText },
+      { label: "Parität / Fallbacks", value: `${totalPairs} Paare · ${blockedCount} blockiert` },
+    ];
+    for (const kpi of kpis) {
+      const box = document.createElement("div");
+      box.className = "kpi-box";
+      const lbl = document.createElement("span");
+      lbl.className = "kpi-label";
+      lbl.textContent = kpi.label;
+      const val = document.createElement("strong");
+      val.className = "kpi-value";
+      val.textContent = kpi.value;
+      box.append(lbl, val);
+      learningKpis.appendChild(box);
+    }
+    learningKpis.hidden = false;
+  }
+
+  if (learningTableBody && learningTableWrap) {
+    learningTableBody.replaceChildren();
+    if (profiles.length === 0) {
+      learningTableWrap.hidden = true;
+    } else {
+      for (const profile of profiles) {
+        const scope = profile.scope || {};
+        const metrics = profile.metrics || {};
+        const tr = document.createElement("tr");
+
+        const tdScope = document.createElement("td");
+        const scopeInfo = formatScopeName(profile);
+        const strongName = document.createElement("strong");
+        strongName.textContent = scopeInfo.primary;
+        const subInfo = document.createElement("div");
+        subInfo.className = "cell-sub";
+        subInfo.textContent = scopeInfo.detail;
+        tdScope.append(strongName, subInfo);
+
+        const tdPath = document.createElement("td");
+        const badgeInfo = formatPathLabel(profile);
+        const badge = document.createElement("span");
+        badge.className = `path-badge ${badgeInfo.cls}`;
+        badge.textContent = badgeInfo.text;
+        tdPath.appendChild(badge);
+
+        const tdTime = document.createElement("td");
+        tdTime.className = "mono-cell";
+        if (metrics.reference_ms !== null && metrics.reference_ms !== undefined && metrics.candidate_ms !== null && metrics.candidate_ms !== undefined) {
+          const delta = Number(metrics.time_saved_ms ?? 0);
+          const deltaSign = delta > 0 ? `−${delta.toFixed(3)}` : `+${Math.abs(delta).toFixed(3)}`;
+          const line1 = document.createElement("div");
+          line1.textContent = `${Number(metrics.reference_ms).toFixed(3)} → ${Number(metrics.candidate_ms).toFixed(3)} ms`;
+          const line2 = document.createElement("div");
+          line2.className = "cell-sub";
+          line2.textContent = `Δ ${deltaSign} ms`;
+          tdTime.append(line1, line2);
+        } else if (metrics.reference_ms !== null && metrics.reference_ms !== undefined) {
+          tdTime.textContent = `${Number(metrics.reference_ms).toFixed(3)} ms (Ref)`;
+        } else {
+          tdTime.textContent = "—";
+        }
+
+        const tdPct = document.createElement("td");
+        tdPct.className = "mono-cell";
+        if (metrics.improvement_pct !== null && metrics.improvement_pct !== undefined) {
+          const pct = Number(metrics.improvement_pct);
+          const pctSpan = document.createElement("span");
+          pctSpan.className = pct >= 10 && metrics.active_path === "candidate" ? "pct-gain" : pct < 0 ? "pct-loss" : "pct-neutral";
+          pctSpan.textContent = `${pct >= 0 ? "+" : ""}${pct.toFixed(1)} %`;
+          const factorDiv = document.createElement("div");
+          factorDiv.className = "cell-sub";
+          factorDiv.textContent = metrics.speedup_factor ? `${Number(metrics.speedup_factor).toFixed(2)}×` : "";
+          tdPct.append(pctSpan, factorDiv);
+        } else {
+          tdPct.textContent = "—";
+        }
+
+        const tdEvidence = document.createElement("td");
+        const pairs = Number(profile.pairs ?? 0);
+        const minPairs = Number(metrics.min_pairs ?? 4);
+        const wins = Number(metrics.recent_wins_count ?? 0);
+        if (metrics.evidence_state === "observe-only") {
+          tdEvidence.textContent = `${profile.runs || 0} Läufe · kein Alternativpfad`;
+        } else if (metrics.evidence_state === "blocked-fallback") {
+          tdEvidence.textContent = `Blockiert nach Abweichung (${pairs} Paare)`;
+        } else {
+          tdEvidence.textContent = `${pairs}/${minPairs} Paare · ${wins}/4 Wins`;
+        }
+
+        tr.append(tdScope, tdPath, tdTime, tdPct, tdEvidence);
+        learningTableBody.appendChild(tr);
+      }
+      learningTableWrap.hidden = false;
+    }
+  }
+
+  learningJson.textContent = JSON.stringify(profiles, null, 2);
 }
 
 async function refreshLearning() {
   try {
     const res = await fetch("/api/v1/learning/status");
     const data = await res.json();
-    if (!data.enabled) {
-      learningSummary.textContent = "Lernpfad deaktiviert (ARE_LEARNING_DB=off).";
-      learningJson.textContent = JSON.stringify(data, null, 2);
-      return;
-    }
-    const profiles = data.profiles || [];
-    const totalRuns = profiles.reduce((acc, p) => acc + (p.runs || 0), 0);
-    const totalPairs = profiles.reduce((acc, p) => acc + (p.pairs || 0), 0);
-    learningSummary.textContent =
-      `Aktiv (${data.apply_only ? "apply-only" : "lernen"}): ${profiles.length} Scopes · ` +
-      `${totalRuns} Läufe · ${totalPairs} verifizierte A/B-Paare · DB: ${data.database}`;
-    learningJson.textContent = JSON.stringify(profiles, null, 2);
+    renderLearningData(data);
   } catch (err) {
     learningSummary.textContent = "Lernpfad-Status konnte nicht geladen werden.";
+  }
+}
+
+async function stabilizeLearning() {
+  if (!stabilizeLearningBtn) return;
+  stabilizeLearningBtn.disabled = true;
+  refreshLearningBtn.disabled = true;
+  learningSummary.textContent = "Stabilisiere Render-Arten (tiles, tiles-plan, bands, native-cpp) mit A/B-Parität …";
+  try {
+    const res = await fetch("/api/v1/learning/stabilize", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        seed: Number(seedInput.value) || 686,
+        pixels: Number(pixelsSelect.value) || 64,
+        rounds: 2,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    renderLearningData(data);
+    statusMsg.classList.remove("error");
+    const okCount = Array.isArray(data.results) ? data.results.length : 0;
+    const activeOpt = data.summary?.candidate_active_scopes ?? 0;
+    statusMsg.innerHTML =
+      `<strong>Stabilisiert:</strong> ${okCount} Render-Arten kalibriert (2×3 SHA-256-Läufe je Backend). ` +
+      `Aktive Optimierungen: ${activeOpt} von ${data.summary?.total_scopes ?? 0} Scopes.`;
+  } catch (err) {
+    statusMsg.classList.add("error");
+    statusMsg.textContent = `Fehler bei Profil-Stabilisierung: ${err.message || err}`;
+  } finally {
+    stabilizeLearningBtn.disabled = false;
+    refreshLearningBtn.disabled = false;
   }
 }
 
@@ -246,8 +459,13 @@ async function runTest() {
 
     const rl = outcome.raster_learning;
     const el = outcome.export_learning;
+    const rlMetrics = rl?.metrics;
+    const gainText =
+      rlMetrics?.improvement_pct !== null && rlMetrics?.improvement_pct !== undefined
+        ? `, Δ ${Number(rlMetrics.time_saved_ms ?? 0) >= 0 ? "−" : "+"}${Math.abs(Number(rlMetrics.time_saved_ms ?? 0)).toFixed(3)} ms (${Number(rlMetrics.improvement_pct) >= 0 ? "+" : ""}${Number(rlMetrics.improvement_pct).toFixed(1)} %)`
+        : "";
     const learnNote = rl
-      ? ` Lernpfad: ${rl.outcome} (${rl.served}, ${rl.model?.runs ?? 0} Läufe, ${rl.model?.pairs ?? 0} Paare; Export: ${el?.outcome ?? "—"}).`
+      ? ` Lernpfad: ${rl.outcome} · Pfad ${rl.served}${gainText} (${rl.model?.runs ?? 0} Läufe, ${rl.model?.pairs ?? 0} Paare; Export: ${el?.served ?? "—"}).`
       : "";
 
     statusMsg.innerHTML =
@@ -267,6 +485,9 @@ async function runTest() {
 
 runBtn.addEventListener("click", runTest);
 refreshLearningBtn.addEventListener("click", refreshLearning);
+if (stabilizeLearningBtn) {
+  stabilizeLearningBtn.addEventListener("click", stabilizeLearning);
+}
 tabLab.addEventListener("click", () => selectTab("lab"));
 tabHistory.addEventListener("click", () => selectTab("history"));
 clearHistoryBtn.addEventListener("click", () => {
@@ -348,6 +569,10 @@ testRenderBtn.addEventListener("click", async () => {
     apiResult.textContent = JSON.stringify(json, null, 2);
   }
 });
+
+if (androidPlatformNotice && /android/i.test(navigator.userAgent || "")) {
+  androidPlatformNotice.hidden = false;
+}
 
 renderHistoryView();
 init();
