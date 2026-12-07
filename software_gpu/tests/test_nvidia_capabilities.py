@@ -37,6 +37,7 @@ class TestNvidiaCapabilities(unittest.TestCase):
             (driver / "module").symlink_to(target, target_is_directory=True)
         return path
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux PCI BDF filesystem names")
     def test_empty_and_non_graphics_devices_are_not_candidates(self):
         self.device("0000:01:00.0", vendor="0x1002")
         self.device("0000:02:00.0", kind="0x040300")
@@ -78,12 +79,20 @@ class TestNvidiaCapabilities(unittest.TestCase):
         self.assertEqual(devices[0]["binding"], "unknown")
         self.assertTrue(errors)
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux PCI BDF filesystem names")
     def test_bad_sysfs_fields_are_not_reported_as_absent_hardware(self):
         self.device("0000:01:00.0", vendor="invalid")
         devices, errors = self.scan(self.pci, self.modules)
         self.assertEqual(devices, [])
         self.assertTrue(errors)
+
+    def test_empty_inventory_missing_root_and_invalid_address_on_every_platform(self):
+        self.assertEqual(self.scan(self.pci, self.modules), ([], []))
         self.assertTrue(self.scan(self.root / "missing", self.modules)[1])
+        (self.pci / "invalid-pci-address").mkdir()
+        devices, errors = self.scan(self.pci, self.modules)
+        self.assertEqual(devices, [])
+        self.assertEqual(errors, ["invalid-pci-address"])
 
     def test_live_cli_never_admits_hardware_or_claims_abi(self):
         result = subprocess.run([sys.executable, str(SOURCE)], check=True,
@@ -96,6 +105,9 @@ class TestNvidiaCapabilities(unittest.TestCase):
         self.assertEqual(receipt["default_backend"], "are-cpu")
         self.assertIn(receipt["status"], {"observed", "no-nvidia-pci-device-visible",
                                           "scan-incomplete", "unsupported-platform"})
+        if not sys.platform.startswith("linux"):
+            self.assertEqual(receipt["status"], "unsupported-platform")
+            self.assertEqual(receipt["visible_devices"], [])
 
 
 if __name__ == "__main__":
