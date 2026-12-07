@@ -8,7 +8,7 @@ Public API (stdlib only):
   never new events; future changed states/weights receive their own event kinds.
 * ``export_status(path)`` reads counts and the pending manifest without enabling
   capture. ``prepare_batch(path)`` returns a frozen :class:`PreparedBatch` or
-  ``None`` below 4,115 unreserved events. It durably reserves the oldest 1,500;
+  ``None`` below 4,090 unreserved events. It durably reserves the oldest 1,500;
   every pending retry returns the original bytes and ID.
 * ``read_batch(path, batch_id)`` reads an existing batch, including after ack.
 * ``read_context(path)`` returns the immutable activation snapshot of models,
@@ -61,7 +61,8 @@ import uuid
 
 APPLICATION_ID = 0x4152454C
 USER_VERSION = 1
-TRIGGER_COUNT = 4115
+TRIGGER_COUNT = 4090
+LEGACY_CAPTURE_TRIGGER_COUNT = 4115
 BATCH_SIZE = 1500
 EVENT_PROTOCOL = "are.learning-event.v1"
 BATCH_PROTOCOL = "are.learning-export-batch.v1"
@@ -198,7 +199,7 @@ def _bloom_json(old, new):
 _OBJECTS = {
     META: f"""CREATE TABLE {META} (
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), protocol TEXT NOT NULL,
-        stream_id TEXT NOT NULL UNIQUE, trigger_count INTEGER NOT NULL CHECK(trigger_count=4115),
+        stream_id TEXT NOT NULL UNIQUE, trigger_count INTEGER NOT NULL CHECK(trigger_count={TRIGGER_COUNT}),
         batch_size INTEGER NOT NULL CHECK(batch_size=1500), exporter_source_sha256 TEXT NOT NULL,
         context_json TEXT NOT NULL, context_sha256 TEXT NOT NULL)""",
     EVENTS: f"""CREATE TABLE {EVENTS} (
@@ -272,6 +273,9 @@ _OBJECTS[PREFIX + "batch_ack_only_v1"] = (
     "AND NEW.remote_receipt_json IS NOT NULL) "
     "BEGIN SELECT RAISE(ABORT,'EXPORT_ACK_TRANSITION_INVALID'); END")
 del _table, _action, _key, _name
+# Existing v1 streams retain the exact activation schema and historical metadata.
+_LEGACY_META_SQL = _OBJECTS[META].replace(
+    "CHECK(trigger_count=4090)", "CHECK(trigger_count=4115)")
 
 
 def _normalize_sql(sql):
@@ -353,17 +357,23 @@ def _enabled(conn):
 
 def _verify_capture(conn):
     _validate_source(conn, coordinates=True)
+    capture_threshold = TRIGGER_COUNT
     for name, sql in _OBJECTS.items():
         row = conn.execute("SELECT sql FROM sqlite_master WHERE name=?", (name,)).fetchone()
-        _require(row is not None and row[0] is not None
-                 and _normalize_sql(row[0]) == _normalize_sql(sql),
+        _require(row is not None and row[0] is not None,
                  "EXPORT_CAPTURE_SCHEMA_CHANGED:" + name)
+        observed_sql = _normalize_sql(row[0])
+        if name == META and observed_sql == _normalize_sql(_LEGACY_META_SQL):
+            capture_threshold = LEGACY_CAPTURE_TRIGGER_COUNT
+        else:
+            _require(observed_sql == _normalize_sql(sql),
+                     "EXPORT_CAPTURE_SCHEMA_CHANGED:" + name)
     rows = conn.execute(f"SELECT * FROM {META}").fetchall()
     _require(len(rows) == 1, "EXPORT_META_INVALID")
     meta = dict(rows[0])
     _require(meta["protocol"] == CAPTURE_PROTOCOL
              and isinstance(meta["stream_id"], str) and _STREAM.fullmatch(meta["stream_id"])
-             and meta["trigger_count"] == TRIGGER_COUNT and meta["batch_size"] == BATCH_SIZE
+             and meta["trigger_count"] == capture_threshold and meta["batch_size"] == BATCH_SIZE
              and isinstance(meta["exporter_source_sha256"], str) and _SHA.fullmatch(meta["exporter_source_sha256"])
              and isinstance(meta["context_json"], str) and isinstance(meta["context_sha256"], str)
              and _SHA.fullmatch(meta["context_sha256"])
@@ -448,7 +458,8 @@ def _status(conn):
                 legacy_events=totals[1], coordinate_events=totals[2], bloom_events=totals[3],
                 context_snapshots=conn.execute(f"SELECT COUNT(*) FROM {CONTEXT}").fetchone()[0],
                 source_samples=conn.execute("SELECT COUNT(*) FROM samples").fetchone()[0],
-                trigger_count=TRIGGER_COUNT, batch_size=BATCH_SIZE)
+                trigger_count=TRIGGER_COUNT, capture_trigger_count=meta["trigger_count"],
+                batch_size=BATCH_SIZE)
 
 
 def export_status(path):
@@ -460,7 +471,7 @@ def export_status(path):
                         available_events=0, acknowledged_events=0, pending_batch=None,
                         legacy_events=0, coordinate_events=0, bloom_events=0, context_snapshots=0,
                         source_samples=conn.execute("SELECT COUNT(*) FROM samples").fetchone()[0],
-                        trigger_count=TRIGGER_COUNT, batch_size=BATCH_SIZE)
+                        trigger_count=TRIGGER_COUNT, capture_trigger_count=None, batch_size=BATCH_SIZE)
         return _status(conn)
 
 
@@ -596,7 +607,7 @@ def _assemble_batch(meta, rows):
 
 
 def prepare_batch(path):
-    """Reserve oldest 1,500 only at 4,115; return original pending bytes on retry.
+    """Reserve oldest 1,500 only at 4,090; return original pending bytes on retry.
 
     Read a stable snapshot, then serialize without a database lock. The short
     write transaction rechecks the schema, stream, pending winner, threshold,
@@ -748,7 +759,7 @@ def _sync_directory(target):
 
 
 def write_context(path, output_dir):
-    """Publish the activation snapshot even while fewer than 4,115 events exist."""
+    """Publish the activation snapshot even while fewer than 4,090 events exist."""
     payload = context_payload(path)
     context = _loads(payload)
     target = Path(output_dir).expanduser().resolve()
