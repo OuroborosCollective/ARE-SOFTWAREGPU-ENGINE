@@ -17,9 +17,9 @@ import tempfile
 from software_gpu.benchmarks.compare_tile_backends import FlatShader, make_fixture
 from software_gpu.graphics.framebuffer import Framebuffer
 from software_gpu.graphics.rasterizer import SoftwareRasterizer
-from software_gpu.learning import LocalLearner
+from software_gpu.learning import LocalLearner, MAX_SAMPLES
 from software_gpu.training.learning_export import (
-    enable_capture, export_status, prepare_batch, write_batch,
+    TRIGGER_COUNT, enable_capture, export_status, prepare_batch, write_batch,
 )
 
 
@@ -47,6 +47,7 @@ def verify(output):
     if output.exists():
         raise ValueError("verification output already exists")
     output.mkdir(parents=True, mode=0o700)
+    draw_count = MAX_SAMPLES + 1
     vertices, faces = make_fixture(1, .55)
     shader = FlatShader()
     with _environment(ARE_LEARNING_DB="off"):
@@ -68,19 +69,22 @@ def verify(output):
             frame = Framebuffer(24, 24)
             renderer = SoftwareRasterizer(frame, num_threads=1, tile_size=8)
             try:
-                for index in range(4115):
+                for index in range(draw_count):
                     frame.clear()
                     renderer.draw_mesh(vertices, faces, shader)
                     receipt = renderer.last_learning_receipt
                     assert receipt is not None and receipt.get("sample_id") == index + 1
                     assert "store_error" not in receipt
                     assert (frame.color_buffer.tobytes(), frame.depth_buffer.tobytes()) == reference_bytes
-                    if index == 4113:
+                    if index + 1 == TRIGGER_COUNT - 1:
                         assert prepare_batch(database) is None
+                    if index + 1 == TRIGGER_COUNT:
+                        first_batch = prepare_batch(database)
+                        assert first_batch is not None and first_batch.record_count == 1500
                 before = export_status(database)
-                assert before["total_events"] == 4115 and before["source_samples"] == 4096
+                assert before["total_events"] == draw_count and before["source_samples"] == MAX_SAMPLES
                 batch = prepare_batch(database)
-                assert batch is not None and batch.record_count == 1500
+                assert batch is not None and batch.record_count == 1500 and batch == first_batch
                 assert prepare_batch(database) == batch
                 events = [json.loads(row) for row in batch.payload.splitlines()]
                 assert len(events) == len({row["id"] for row in events}) == 1500
@@ -91,9 +95,9 @@ def verify(output):
                 assert Path(files["jsonl_path"]).read_bytes() == batch.payload
                 after = export_status(database)
                 assert after["acknowledged_events"] == 0
-                assert after["available_events"] == 2615 and after["unexported_events"] == 4115
+                assert after["available_events"] == draw_count - 1500 and after["unexported_events"] == draw_count
                 # The actual active models remain readable after export preparation.
-                assert sum(row["runs"] for row in learner.status()) == 4115
+                assert sum(row["runs"] for row in learner.status()) == draw_count
             finally:
                 renderer.executor.shutdown(wait=True)
         with sqlite3.connect(database) as source, sqlite3.connect(output / "generated-fixture-only.sqlite3") as copy:
@@ -102,11 +106,12 @@ def verify(output):
         "source changed during verification"
     report = {"protocol": "are.learning-export-real-draw-regression.v1",
               "input_class": "generated_fixture_only", "production_database_touched": False,
-              "external_delivery_performed": False, "measured_draws": 4115,
+              "external_delivery_performed": False, "measured_draws": draw_count,
               "resolution": [24, 24], "all_draws_full_color_depth_equal": True,
               "color_sha256": hashlib.sha256(reference_bytes[0]).hexdigest(),
               "depth_sha256": hashlib.sha256(reference_bytes[1]).hexdigest(),
-              "below_threshold_rejected_at": 4114, "source_samples_retained": 4096,
+              "below_threshold_rejected_at": TRIGGER_COUNT - 1,
+              "first_reservation_at": TRIGGER_COUNT, "source_samples_retained": MAX_SAMPLES,
               "reserved_record_count": batch.record_count, "reserved_sha256": batch.sha256,
               "pending_retry_identical": True, "acknowledged_events": 0,
               "source_sha256": source_hashes}

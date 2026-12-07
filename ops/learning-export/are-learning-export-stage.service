@@ -1,5 +1,5 @@
 [Unit]
-Description=Stage exact 1500-record ARE learning batches at a 4115-record threshold
+Description=Stage exact 1500-record ARE learning batches at a 4090-record threshold
 ConditionPathExists=/var/lib/unityarpg/.local/state/are-softwaregpu/learning-v1.sqlite3
 
 [Service]

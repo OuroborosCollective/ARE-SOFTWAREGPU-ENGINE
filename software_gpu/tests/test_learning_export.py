@@ -91,7 +91,8 @@ class LearningExportTests(unittest.TestCase):
         second = export.enable_capture(self.path)
         self.assertTrue(first["enabled"])
         self.assertEqual(first["stream_id"], second["stream_id"])
-        self.assertEqual((second["trigger_count"], second["batch_size"]), (4115, 1500))
+        self.assertEqual((second["trigger_count"], second["batch_size"]), (4090, 1500))
+        self.assertEqual(second["capture_trigger_count"], 4090)
         self.assertEqual(second["total_events"], 0)
         with closing(sqlite3.connect(self.path)) as conn:
             self.assertEqual(conn.execute("SELECT name,sql FROM sqlite_master WHERE name IN ('samples','models') "
@@ -268,13 +269,14 @@ class LearningExportTests(unittest.TestCase):
         self.assertEqual(records[0]["raw"]["model_at_capture"]["runs"], 1)
         self.assertEqual(records[1]["raw"]["model_at_capture"]["runs"], 2)
 
-    def test_4114_does_not_reserve_and_4115_reserves_exact_oldest_1500(self):
+    def test_4089_does_not_reserve_and_4090_reserves_exact_oldest_1500(self):
         export.enable_capture(self.path)
-        self.add_protocol_fixtures(4114)
+        self.add_protocol_fixtures(4089)
         self.assertIsNone(export.prepare_batch(self.path))
         self.assertIsNone(export.export_status(self.path)["pending_batch"])
         self.add_protocol_fixtures(1)
         batch = export.prepare_batch(self.path)
+        self.assertIsNotNone(batch)
         self.assertEqual((batch.record_count, batch.first_seq, batch.last_seq), (1500, 1, 1500))
         records = self.events(batch)
         self.assertEqual(len(records), 1500)
@@ -286,7 +288,47 @@ class LearningExportTests(unittest.TestCase):
         with self.assertRaises(AttributeError):
             batch.batch_id = "changed"
         status = export.export_status(self.path)
-        self.assertEqual((status["unexported_events"], status["available_events"]), (4115, 2615))
+        self.assertEqual((status["unexported_events"], status["available_events"]), (4090, 2590))
+
+    def _legacy_capture(self, count):
+        # Construct an actual v1 SQLite fixture using the historical activation
+        # schema; only the setup constants differ, never the tested execution.
+        self.add_protocol_fixtures(count)
+        old_sql = export._OBJECTS[export.META].replace(
+            "CHECK(trigger_count=4090)", "CHECK(trigger_count=4115)")
+        with patch.object(export, "TRIGGER_COUNT", 4115), patch.dict(
+                export._OBJECTS, {export.META: old_sql}):
+            return export.enable_capture(self.path)
+
+    def _immutable_capture_rows(self):
+        with closing(sqlite3.connect(self.path)) as conn:
+            return {table: conn.execute('SELECT * FROM ' + table + ' ORDER BY rowid').fetchall()
+                    for table in (export.META, export.EVENTS, export.CONTEXT, "samples", "models")}
+
+    def test_legacy_activation_4096_bootstrap_is_ready_without_rewriting_history(self):
+        activated = self._legacy_capture(4096)
+        before = self._immutable_capture_rows()
+        status = export.export_status(self.path)
+        self.assertEqual(status["trigger_count"], 4090)
+        self.assertEqual(status["capture_trigger_count"], 4115)
+        self.assertEqual(status["stream_id"], activated["stream_id"])
+        self.assertEqual(status["available_events"], 4096)
+        batch = export.prepare_batch(self.path)
+        self.assertIsNotNone(batch)
+        self.assertEqual((batch.record_count, batch.first_seq, batch.last_seq), (1500, 1, 1500))
+        self.assertEqual(batch.manifest["legacy_event_count"], 1500)
+        self.assertEqual(export.prepare_batch(self.path), batch)
+        self.assertEqual(export.export_status(self.path)["available_events"], 2596)
+        self.assertEqual(self._immutable_capture_rows(), before)
+
+    def test_legacy_pending_payload_and_context_survive_new_threshold(self):
+        self._legacy_capture(4115)
+        with patch.object(export, "TRIGGER_COUNT", 4115):
+            pending = export.prepare_batch(self.path)
+        before = self._immutable_capture_rows()
+        self.assertEqual(export.prepare_batch(self.path), pending)
+        self.assertEqual(export.read_batch(self.path, pending.batch_id), pending)
+        self.assertEqual(self._immutable_capture_rows(), before)
 
     def test_actual_locallearner_retention_ack_and_next_threshold(self):
         """Actual timed Python work and actual _record retention, no bulk SQL."""
@@ -309,12 +351,15 @@ class LearningExportTests(unittest.TestCase):
                           status["available_events"], status["source_samples"]), (1500, 2615, 2615, 4096))
         self.assertIsNone(export.prepare_batch(self.path))
         export.acknowledge_batch(self.path, batch.batch_id, batch.sha256, receipt)
-        for _ in range(1500):
+        for _ in range(1474):
             _, result = self.learner.execute(key, lambda _: sum(range(8)))
             self.assertNotIn("store_error", result)
+        self.assertIsNone(export.prepare_batch(self.path))
+        _, result = self.learner.execute(key, lambda _: sum(range(8)))
+        self.assertNotIn("store_error", result)
         status = export.export_status(self.path)
         self.assertEqual((status["total_events"], status["unexported_events"], status["source_samples"]),
-                         (5615, 4115, 4096))
+                         (5590, 4090, 4096))
         next_batch = export.prepare_batch(self.path)
         self.assertEqual((next_batch.first_seq, next_batch.last_seq), (1501, 3000))
         self.assertNotEqual(next_batch.batch_id, batch.batch_id)
