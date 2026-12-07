@@ -67,7 +67,18 @@ def _scan_pci(pci_root, module_root):
             except FileNotFoundError:
                 item["binding"] = "unbound"
                 continue
-            module = (path / "driver/module").resolve(strict=True)
+            driver = (path / "driver").resolve(strict=True)
+            if not driver.is_dir():
+                raise ValueError("invalid driver target")
+            module_link = driver / "module"
+            try:
+                module_link.lstat()
+            except FileNotFoundError:
+                item["binding"] = "other"
+                continue
+            if not module_link.is_symlink():
+                raise ValueError("invalid module link")
+            module = module_link.resolve(strict=True)
             if module.parent != module_root.resolve(strict=True) or not module.is_dir():
                 raise ValueError("module target outside visible module tree")
             item["module_name"] = module.name

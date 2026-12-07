@@ -69,6 +69,37 @@ class TestNvidiaCapabilities(unittest.TestCase):
         self.assertEqual([d["binding"] for d in devices], ["unbound", "nvidia", "other"])
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux sysfs link fixtures")
+    def test_bound_driver_without_module_is_other_not_incomplete(self):
+        path = self.device("0000:01:00.0")
+        builtin = self.root / "builtin-driver"
+        builtin.mkdir()
+        (path / "driver").symlink_to(builtin, target_is_directory=True)
+        devices, errors = self.scan(self.pci, self.modules)
+        self.assertEqual(errors, [])
+        self.assertEqual(devices[0]["binding"], "other")
+        self.assertIsNone(devices[0]["module_name"])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux sysfs link fixtures")
+    def test_dangling_driver_or_module_links_remain_incomplete(self):
+        first = self.device("0000:01:00.0")
+        (first / "driver").symlink_to(self.root / "missing-driver")
+        second = self.device("0000:02:00.0")
+        (second / "driver").mkdir()
+        (second / "driver/module").symlink_to(self.modules / "missing-module")
+        devices, errors = self.scan(self.pci, self.modules)
+        self.assertEqual([d["binding"] for d in devices], ["unknown", "unknown"])
+        self.assertEqual(len(errors), 2)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux sysfs link fixtures")
+    def test_present_nonlink_module_is_invalid_not_builtin(self):
+        path = self.device("0000:01:00.0")
+        (path / "driver").mkdir()
+        (path / "driver/module").mkdir()
+        devices, errors = self.scan(self.pci, self.modules)
+        self.assertEqual(devices[0]["binding"], "unknown")
+        self.assertTrue(errors)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux sysfs link fixtures")
     def test_broken_or_external_module_link_is_not_nvdriver(self):
         path = self.device("0000:01:00.0")
         (path / "driver").mkdir()

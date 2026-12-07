@@ -11,6 +11,11 @@ From the ARE checkout or installed Python package:
 
 ```sh
 python -m software_gpu.drivers.nvidia_capabilities
+```
+
+Run the unit tests from the ARE checkout only:
+
+```sh
 python -m unittest discover -s software_gpu/tests -p test_nvidia_capabilities.py -v
 ```
 
@@ -21,6 +26,8 @@ nvdriver ABI-configuration metadata. A missing attribute is not a verified
 version; a reported `driver_version=auto` or `gsp_abi` is configuration, not a
 successful NVIDIA userspace handshake. Containers may expose only a subset of
 host devices. Non-graphics NVIDIA PCI devices are intentionally excluded.
+A valid bound driver without a separate module entry is classified as `other`;
+broken driver/module links still produce an incomplete scan.
 
 The `are.nvidia-capabilities.v1` JSON reports observed devices in PCI-address
 order; unknown bindings, incomplete scans and non-Linux hosts never imply GPU
