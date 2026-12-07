@@ -2,9 +2,9 @@
 
 ## Vertrag
 
-Der Export ist opt-in. Ab **4.115 noch nicht bestätigten Datensätzen** wird ein
-Paket mit genau den **ältesten 1.500** Datensätzen reserviert. Bei genau 4.115
-bleiben nach bestätigter Zustellung 2.615 übrig. Erst weitere 1.500 echte
+Der Export ist opt-in. Ab **4.090 noch nicht reservierten Datensätzen** wird ein
+Paket mit genau den **ältesten 1.500** Datensätzen reserviert. Bei genau 4.090
+bleiben nach bestätigter Zustellung 2.590 übrig. Erst weitere 1.500 echte
 Beobachtungen erfüllen dann erneut die Schwelle. Ein größerer Rückstau wird
 in getrennten 1.500er-Paketen verarbeitet, solange die Schwelle erfüllt ist.
 
@@ -14,11 +14,15 @@ keine Zustellbestätigung. Der Export löscht weder die kanonischen Samples
 noch Modellparameter oder seine eigene Outbox.
 
 Die bestehende Engine bereinigt weiterhin ihren lokalen Sample-Ring auf
-4.096 Zeilen. Ohne zusätzliche Erfassung wäre die neue Schwelle von 4.115
-unerreichbar. Persistente SQLite-Trigger übernehmen neue Zeilen deshalb
-innerhalb derselben Transaktion in eine dauerhafte Outbox, bevor die
-bestehende Retention greift. Netzwerkzugriffe und Paketbildung finden
-außerhalb des Renderers statt.
+4.096 Zeilen. Persistente SQLite-Trigger übernehmen neue Zeilen innerhalb
+derselben Transaktion in eine dauerhafte Outbox, bevor die bestehende
+Retention greift. Die wirksame Schwelle liegt nun unter dem Retentionslimit;
+die Outbox bleibt dennoch für unverlierbare Erfassung und Wiederholbarkeit
+notwendig. Vorhandene v1-Streams mit historischer Aktivierungsschwelle 4.115
+behalten ihre unveränderlichen Metadaten und Ereignisidentitäten. Der Status
+unterscheidet `trigger_count` (wirksam: 4090) von `capture_trigger_count`
+(historischer Aktivierungswert). Keine Datenbankmigration nötig.
+Netzwerkzugriffe und Paketbildung finden außerhalb des Renderers statt.
 
 ## Welche Daten das sind
 
@@ -151,6 +155,15 @@ entstand kein Batch, bei 4.115 genau ein wiederholbar identischer Batch mit
 Der Bericht bindet die Quellbytes mit SHA-256 und prüft sie vor und nach dem
 Lauf. Das ist ein Erfassungs- und Korrektheitsnachweis, kein Benchmark für
 Geschwindigkeit, Produktionsdaten oder externe Zustellung.
+
+Am 7. Dezember 2026 wurde die Auslöseschwelle auf 4.090 gesenkt. Der separate
+VPS- und GitHub-Regressionslauf mit 4.097 tatsächlichen CPU-Draws bestätigte
+bytegleiche Farb-/Tiefenbuffer, keine Reservierung bei 4.089, exakt 1.500
+Datensätze bei 4.090 und unveränderte Retention von 4.096. Die 38 fokussierten
+Export-/Bridge-Tests bestanden. Der [GitHub-Lauf 47794921684](https://github.com/OuroborosCollective/ARE-SOFTWAREGPU-ENGINE/actions/runs/47794921684)
+bindet diesen Nachweis an die Code-Revision c845e29479835b94a5b1c0f301295ec371148d5c.
+Der historische Nachweis vom 4. Dezember bleibt unverändert gültig für seinen
+ursprünglichen Stand.
 
 Die CI wiederholt diesen Draw-Nachweis auf dem tatsächlichen PR-Head,
 vergleicht alle Quellhashes mit originalen Git-Blobs und legt die erzeugte

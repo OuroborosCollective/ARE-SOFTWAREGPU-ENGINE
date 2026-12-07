@@ -29,7 +29,7 @@ permissions:
 
 jobs:
   capture:
-    name: 4115 real CPU draws / exact 1500-record reservation
+    name: 4097 real CPU draws / 4090-event threshold / exact 1500-record reservation
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -57,10 +57,11 @@ jobs:
           from pathlib import Path
           root = Path(os.environ['RUNNER_TEMP']) / 'learning-export-runtime'
           report = json.loads((root / 'report.json').read_text())
-          assert report['measured_draws'] == 4115
+          assert report['measured_draws'] == 4097
           assert report['reserved_record_count'] == 1500
           assert report['source_samples_retained'] == 4096
-          assert report['below_threshold_rejected_at'] == 4114
+          assert report['below_threshold_rejected_at'] == 4089
+          assert report['first_reservation_at'] == 4090
           assert report['all_draws_full_color_depth_equal'] is True
           assert report['pending_retry_identical'] is True
           assert report['external_delivery_performed'] is False
