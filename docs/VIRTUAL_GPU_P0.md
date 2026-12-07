@@ -22,13 +22,16 @@ optional `--receipts` path must be new and distinct from the database. A
 preflight runs the real `vulkaninfo --summary` with learning disabled and
 requires the sole device to report the ARE CPU identity and exact ICD path.
 Preflight is not a render proof; unsupported features may fail in the child.
-The application's exit status is propagated. No general Vulkan, CUDA, OpenGL,
+After preflight the launcher replaces itself with the application, preserving
+normal exit codes and actual signal termination (e.g. SIGTERM is signal 15,
+or shell status 143). No general Vulkan, CUDA, OpenGL,
 Unity, Blender, Firefox or physical NVIDIA compatibility is claimed.
 
 CI first runs the existing real weighted-ICD verification, then launches its
 independent native probe through this entry point: one fixed render, four
 paired training renders and one apply-only render, plus a rejected unsupported
-shader. Both attachments must match the independent baseline bytes; the actual
+shader. It also checks ordinary process exit codes and actual signal termination
+after real loader preflight. Both attachments must match the independent baseline bytes; the actual
 SQLite model decides the apply-only route, and its bytes and rows must remain
 unchanged. No required speedup: four pairs are learning calibration, not a
 benchmark ranking. The prior direct-ICD evidence remains separately preserved.

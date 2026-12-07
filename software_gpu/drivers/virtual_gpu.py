@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 
@@ -117,7 +118,13 @@ def main(argv=None):
     print(json.dumps(identity, sort_keys=True), file=sys.stderr if command else sys.stdout, flush=True)
     if not command:
         return 0
-    return subprocess.run(command, env=env, check=False).returncode
+    # Match subprocess.run's default restore_signals behavior before replacing
+    # the launcher, so the caller observes the application's actual wait status.
+    for name in ("SIGPIPE", "SIGXFZ", "SIGXFSZ"):
+        sig = getattr(signal, name, None)
+        if sig is not None:
+            signal.signal(sig, signal.SIG_DFL)
+    os.execvpe(command[0], command, env)
 
 
 if __name__ == "__main__":

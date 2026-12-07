@@ -24,7 +24,11 @@ Adjust these concrete paths only after reading the actual deployment.
    code revision and private destination IDs. Never store connector secrets in
    this repository or transfer them from a tool session into the renderer.
 
-Existing writers require no restart because the triggers live in SQLite.
+Existing v1 streams activated at 4,115 retain their original immutable metadata,
+context and event identities. The current effective threshold is 4,090; status
+reports the historic activation value separately as `capture_trigger_count`.
+No database migration or event rewrite is required. New streams activate at
+4,090. Existing writers require no restart because the triggers live in SQLite.
 Never add artificial training calls to make a sub-threshold production DB
 appear ready. Real regression fixtures must remain in separate temporary DBs.
 
@@ -35,7 +39,7 @@ interpreter. `DB`, `STAGING` and the target IDs are deployment configuration.
 
 1. Check that the selected SSH session is active, read checkout HEAD and
    `export_bridge status`. Check trigger integrity and privacy of destinations.
-2. Run `export_bridge stage --db DB --output-dir STAGING`. If fewer than 4,115
+2. Run `export_bridge stage --db DB --output-dir STAGING`. If fewer than 4,090
    unacknowledged observations exist and there is no pending batch, stop quietly.
    Before external delivery, call `export_lease claim --db DB --lease-db LEASE_DB
    --batch-id ID`. Only the actor receiving `acquired=true` may proceed. Keep

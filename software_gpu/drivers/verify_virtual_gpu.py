@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -114,11 +115,36 @@ def verify(baseline, output):
            shader_dir=baseline / "unsupported", success=False)
     require(not failed_db.exists(), "failed-training-isolation")
     require(not inherited.exists() and not (output / "must-not-write.jsonl").exists(), "inherited-env-final")
+    # Real loader preflight followed by real OS process termination. No fixture
+    # replaces the Vulkan loader in this integration test.
+    process_statuses = []
+    for expected_status in (0, 23, 143, -signal.SIGTERM, -signal.SIGKILL, -signal.SIGSEGV):
+        if expected_status < 0:
+            program = ("import os, resource; "
+                       "resource.setrlimit(resource.RLIMIT_CORE, (0, 0)); "
+                       f"os.kill(os.getpid(), {-expected_status})")
+        else:
+            program = f"raise SystemExit({expected_status})"
+        command = [sys.executable, "-m", "software_gpu.drivers.virtual_gpu", "--bundle", str(bundle),
+                   "--", sys.executable, "-c", program]
+        result = subprocess.run(command, cwd=root, env=env, capture_output=True, timeout=120)
+        label = f"process-status-{expected_status}"
+        (output / (label + ".stdout")).write_bytes(result.stdout)
+        (output / (label + ".stderr")).write_bytes(result.stderr)
+        require(result.returncode == expected_status, label + ":exit")
+        identity = json.loads(result.stderr.splitlines()[0])
+        require(identity["loader_observed"] is True and identity["device_name"] == DEVICE_NAME and
+                identity["icd_sha256"] == original["driver_sha256"] and
+                identity["manifest_sha256"] == original["manifest_sha256"] and
+                identity["requested_learning_mode"] == "off", label + ":identity")
+        process_statuses.append({"expected": int(expected_status), "observed": result.returncode})
+    require(not inherited.exists() and not (output / "must-not-write.jsonl").exists(), "status-env")
     evidence = {"schema": "are.virtual-gpu-launcher.v1", "revision": revision,
                 "baseline_receipt_sha256": digest(baseline / "receipt.json"),
                 "launcher_sha256": digest(Path(__file__).with_name("virtual_gpu.py")),
                 "verifier_sha256": digest(Path(__file__)), "launches": launches,
                 "paired_measurements": model["pairs"], "apply_preferred": expected,
+                "process_statuses": process_statuses,
                 "apply_db_before_sha256": before, "apply_db_after_sha256": digest(db),
                 "files": {p.name: digest(p) for p in sorted(output.iterdir()) if p.is_file()},
                 "physical_nvidia_verified": False, "vulkan_conformance_verified": False}
