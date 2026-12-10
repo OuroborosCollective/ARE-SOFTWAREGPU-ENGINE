@@ -1,0 +1,176 @@
+name: Arbeitsprovenienz dokumentieren
+description: Sichert Quellstand, Receipts, Tests und Evidenzgrenzen eines neuen ARE-Arbeitspakets.
+title: "provenance: "
+labels:
+  - documentation
+  - provenance
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Verwende dieses Formular für neue ARE-PRs, Benchmarks, Renderer-Optimierungen,
+        Asset-/Materialprüfungen und Learning-Arbeit.
+
+        Jede technische Aussage muss an einen Quellstand gebunden sein. Private Assets,
+        Zugangsdaten und native Executables gehören nicht in das Repository. Verweise
+        stattdessen auf ein Manifest mit Dateigröße und SHA-256.
+
+  - type: input
+    id: work-package
+    attributes:
+      label: Arbeitspaket und Ziel
+      description: Was wurde geändert, gemessen oder geprüft?
+      placeholder: "Beispiel: animated4 locality benchmark oder Unreal material preflight"
+    validations:
+      required: true
+
+  - type: input
+    id: repository
+    attributes:
+      label: Repository und Zielbranch
+      placeholder: "OuroborosCollective/ARE-SOFTWAREGPU-ENGINE · main"
+    validations:
+      required: true
+
+  - type: input
+    id: source-commit
+    attributes:
+      label: Exakter Quellcommit
+      description: Commit, auf dem Implementierung, Messung oder Prüfung tatsächlich beruhte.
+      placeholder: "40-stellige Git-SHA"
+    validations:
+      required: true
+
+  - type: input
+    id: pr-or-issue
+    attributes:
+      label: Issue, PR oder historische Referenz
+      description: Nummer und URL angeben. Für historische Arbeiten bitte den damaligen Commit ergänzen.
+      placeholder: "#123 · https://github.com/..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: scope
+    attributes:
+      label: Technischer Scope und Vertragsgrenze
+      description: Unterstützte Eingaben, Profile, Policies, Ressourcenlimits und ausdrückliche Ablehnungen.
+      placeholder: |
+        Unterstützt:
+        - ...
+
+        Nicht unterstützt / fail-closed:
+        - ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: inputs
+    attributes:
+      label: Eingaben und Provenienz
+      description: Assets, Fixtures, Modelle, Texturen, Datenbanken oder Konfigurationen mit Manifest-/SHA-Referenz.
+      placeholder: |
+        Manifest: evidence/.../manifest.json
+        Asset/Fixture: relativer Name, Bytegröße, SHA-256
+        Private Dateien: nur referenziert, nicht eingecheckt
+    validations:
+      required: true
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Receipts und maschinenlesbare Evidence
+      description: Pfade zu JSON-Receipts, Logs, Framehashes, Source-/Binary-/Pipeline-Hashes und Ergebnissen.
+      placeholder: |
+        Receipt: evidence/.../receipt.json
+        Status: measured / historical / synthetic_fixture_only
+        Parität: full_buffer_parity=...
+        Source-/Binary-/Pipeline-Bindung: ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: measurements
+    attributes:
+      label: Messwerte oder Prüfergebnis
+      description: Median, p95, Maximum, Wiederholungen, Workloadgröße und Konfiguration angeben; Diagnose und End-to-End-Wert trennen.
+      placeholder: |
+        Workload:
+        Konfiguration:
+        Wiederholungen:
+        Baseline:
+        Kandidat:
+        p95/Max/Slow frames:
+        Vergleichsgrenze:
+    validations:
+      required: true
+
+  - type: textarea
+    id: tests
+    attributes:
+      label: Validierung
+      description: Exakte Kommandos, Ergebnis, Pass-/Skip-/Fail-Zahlen und CI-Links.
+      placeholder: |
+        Fokustests:
+        Vollsuite:
+        Build/Compile:
+        git diff --check:
+        CI-Lauf:
+        Bekannte Baseline-Fehler:
+    validations:
+      required: true
+
+  - type: textarea
+    id: limitations
+    attributes:
+      label: Evidenzgrenzen und offene Punkte
+      description: Nur tatsächlich geprüfte Aussagen als Nachweis formulieren. Fehlende GPU-, Runtime-, Produktions- oder Importer-Prüfungen ausdrücklich nennen.
+      placeholder: |
+        Geprüft:
+        Nicht geprüft:
+        Keine Aussage zu:
+        Nächster Nachweis:
+    validations:
+      required: true
+
+  - type: textarea
+    id: logbook
+    attributes:
+      label: Logbuch- und Dokumentationsziele
+      description: Zielpfade im Evidenz-Logbuch und im ARE-Repository nennen.
+      placeholder: |
+        Logbuch-Eintrag:
+        ARE-Dokumentation:
+        Index/Memory/Status:
+        Manifest/Receipt:
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: integrity-checks
+    attributes:
+      label: Integritätsbestätigungen
+      options:
+        - label: Ich habe den exakten Source-Commit geprüft und nicht nur einen Branch- oder PR-Namen dokumentiert.
+          required: true
+        - label: Original-Asset- und Fixture-Hashes wurden vor und nach dem Lauf verglichen.
+          required: true
+        - label: Receipts wurden nach der letzten Quelltextänderung neu erzeugt.
+          required: true
+        - label: Vollpuffer-/Worker-Parität und relevante Framehashes sind explizit dokumentiert oder als nicht geprüft markiert.
+          required: true
+        - label: Hardware-GPU-, Vulkan-, Unreal-Runtime-, Produktions- oder Live-Claims werden nur bei vorhandener Evidence gemacht.
+          required: true
+        - label: Ich habe keine Geheimnisse, privaten Asset-Binaries oder generierten nativen Executables eingecheckt.
+          required: true
+        - label: Die neuen Dokumentations- und Evidence-Pfade werden im Logbuchindex beziehungsweise im ARE-Projektindex verlinkt.
+          required: true
+
+  - type: textarea
+    id: reviewer-notes
+    attributes:
+      label: Hinweise für Reviewer
+      description: Welche Provenienz- oder Evidenzstelle soll besonders geprüft werden?
+      placeholder: "Zum Beispiel: Trennung zwischen historischem Benchmark und aktuellem main-Receipt"
+    validations:
+      required: false
