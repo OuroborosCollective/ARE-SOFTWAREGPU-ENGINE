@@ -13,7 +13,15 @@ from software_gpu.graphics.batch_shader import VertexColorShader
 from software_gpu.graphics.framebuffer import Framebuffer
 from software_gpu.graphics.rasterizer import SoftwareRasterizer
 from software_gpu.graphics.shader import Vertex
-from software_gpu.integrations.aurion.offline_lod_worker import load_worldforge_glb, MAX_GLB_BYTES
+from software_gpu.integrations.aurion.offline_lod_worker import (
+    AccessorCountLimitReview, load_worldforge_glb, MAX_GLB_BYTES,
+)
+
+_MANUAL_REVIEW_REASONS = frozenset({
+    "STATIC_GEOMETRY_REVIEW_REQUIRED", "MESH_TOO_LARGE",
+    "SCENE_COMPLEXITY_LIMIT", "NO_SUPPORTED_TRIANGLE_GEOMETRY",
+    "ACCESSOR_COUNT_LIMIT",
+})
 
 
 def receipt(job):
@@ -175,7 +183,20 @@ def _verified_cached_review(final, job, digest, model):
                         image_sha.update(part)
                 if image_sha.hexdigest() != view.get("sha256"):
                     raise ValueError("WORLD_FORGE_CACHE_INVALID")
-    elif report.get("status") != "manual-review" or not isinstance(report.get("reason"), str):
+    elif report.get("status") == "manual-review":
+        reason = report.get("reason")
+        if type(reason) is not str or reason not in _MANUAL_REVIEW_REASONS:
+            raise ValueError("WORLD_FORGE_CACHE_INVALID")
+        if reason == "ACCESSOR_COUNT_LIMIT":
+            try:
+                load_worldforge_glb(source, model)
+            except AccessorCountLimitReview:
+                pass
+            except ValueError as exc:
+                raise ValueError("WORLD_FORGE_CACHE_INVALID") from exc
+            else:
+                raise ValueError("WORLD_FORGE_CACHE_INVALID")
+    else:
         raise ValueError("WORLD_FORGE_CACHE_INVALID")
     return final
 
@@ -197,6 +218,8 @@ def review(job, destination):
         try:
             points, faces, _ = load_worldforge_glb(job / "model.glb", model)
             report.update(compare(points, faces, out), status="reviewed")
+        except AccessorCountLimitReview as exc:
+            report.update(status="manual-review", reason=str(exc))
         except ValueError as exc:
             # Only structurally valid but unsupported/over-budget static
             # geometry may be marked manual-review. Corrupt or ambiguous

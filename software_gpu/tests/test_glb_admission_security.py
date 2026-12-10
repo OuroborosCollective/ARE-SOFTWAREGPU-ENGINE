@@ -6,7 +6,9 @@ This is not an Assimp/fastgltf reproduction or a production asset receipt.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+from contextlib import redirect_stdout
 from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
@@ -36,9 +38,71 @@ def modify_glb(mutate):
     return struct.pack("<4sII", b"glTF", 2, 12 + len(chunks)) + chunks
 
 
+def encode_glb(document, binary):
+    binary += b"\0" * (-len(binary) % 4)
+    document["buffers"][0]["byteLength"] = len(binary)
+    raw_json = json.dumps(document, separators=(",", ":"), allow_nan=False).encode()
+    raw_json += b" " * (-len(raw_json) % 4)
+    chunks = (struct.pack("<I4s", len(raw_json), b"JSON") + raw_json
+              + struct.pack("<I4s", len(binary), b"BIN\x00") + binary)
+    return struct.pack("<4sII", b"glTF", 2, 12 + len(chunks)) + chunks
+
+
+def overbudget_index_glb(index_count=25_512 * 3, *, invalid_index=False,
+                         nonfinite_vertex=False, sibling_indices=None, position_count=3,
+                         root_references=1):
+    vertices = np.resize(np.asarray([[-.2, .1, 0], [.2, .1, 0], [0, 1.6, 0]], dtype="<f4"),
+                         (position_count, 3))
+    if nonfinite_vertex:
+        vertices[0, 0] = np.nan
+    indices = np.resize(np.asarray([0, 1, 2], dtype="<u2"), index_count)
+    if invalid_index:
+        indices[-1] = 3
+    vertex_bytes = vertices.tobytes()
+    index_bytes = indices.tobytes()
+    binary = vertex_bytes + index_bytes
+    buffer_views = [
+        {"buffer": 0, "byteOffset": 0, "byteLength": len(vertex_bytes)},
+        {"buffer": 0, "byteOffset": len(vertex_bytes), "byteLength": len(index_bytes)},
+    ]
+    accessors = [
+        {"bufferView": 0, "componentType": 5126, "count": len(vertices), "type": "VEC3"},
+        {"bufferView": 1, "componentType": 5123, "count": len(indices), "type": "SCALAR"},
+    ]
+    primitives = [{"attributes": {"POSITION": 0}, "indices": 1}]
+    if sibling_indices is not None:
+        sibling = np.asarray(sibling_indices, dtype="<u2")
+        sibling_bytes = sibling.tobytes()
+        buffer_views.append({"buffer": 0, "byteOffset": len(binary),
+                             "byteLength": len(sibling_bytes)})
+        accessors.append({"bufferView": 2, "componentType": 5123,
+                          "count": len(sibling), "type": "SCALAR"})
+        binary += sibling_bytes
+        primitives.append({"attributes": {"POSITION": 0}, "indices": 2})
+    document = {
+        "asset": {"version": "2.0"}, "buffers": [{"byteLength": 0}],
+        "bufferViews": buffer_views, "accessors": accessors,
+        "meshes": [{"primitives": primitives}],
+        "nodes": [{"mesh": 0} for _ in range(root_references)],
+        "scenes": [{"nodes": list(range(root_references))}], "scene": 0,
+    }
+    return encode_glb(document, binary)
+
+
+def make_worldforge_job(root, raw, name="a"):
+    job = root / (name * 64)
+    job.mkdir()
+    (job / "model.glb").write_bytes(raw)
+    record = {"schema": "worldforge.blender-export.v1", "jobId": job.name,
+              "files": [{"path": "model.glb", "size": len(raw),
+                         "sha256": hashlib.sha256(raw).hexdigest()}]}
+    (job / "receipt.json").write_text(json.dumps(record), encoding="utf-8")
+    return job
+
+
 class GLBAdmissionSecurityTests(unittest.TestCase):
     def test_reject_invalid_declared_bin_lengths_before_decode(self):
-        # RED: negative/bool lengths pass the WorldForge GLB2 import path.
+        # Reject malformed, boolean, and oversized declared BIN lengths.
         for declared in (-1, True, 1 << 32, (1 << 64) - 1):
             with self.subTest(declared=declared), TemporaryDirectory() as tmp:
                 raw = modify_glb(lambda doc: doc["buffers"][0].update(byteLength=declared))
@@ -49,7 +113,7 @@ class GLBAdmissionSecurityTests(unittest.TestCase):
                     load_worldforge_glb(path, record)
 
     def test_reject_untrusted_deep_json_before_recursive_decoding(self):
-        # RED: an irrelevant but recursive JSON tree is currently admitted.
+        # Reject deeply nested metadata before recursive scene processing.
         def nest(doc):
             nested = 0
             for _ in range(100):
@@ -64,7 +128,7 @@ class GLBAdmissionSecurityTests(unittest.TestCase):
                 load_worldforge_glb(path, record)
 
     def test_reject_external_resource_reference_without_network(self):
-        # RED: the geometry importer currently ignores externally hosted images.
+        # External images must be rejected without attempting a network fetch.
         raw = modify_glb(lambda doc: doc.update(
             images=[{"uri": "https://example.invalid/remote.png"}]))
         with TemporaryDirectory() as tmp:
@@ -101,7 +165,7 @@ class GLBAdmissionSecurityTests(unittest.TestCase):
                 load_worldforge_glb(path, record)
 
     def test_cached_review_fails_closed_on_source_mutation(self):
-        # RED: successful report cache currently skips the source SHA readback.
+        # Cached reviews must recheck source bytes against the receipt hash.
         raw = synthetic_glb()
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -141,6 +205,144 @@ class GLBAdmissionSecurityTests(unittest.TestCase):
             self.assertEqual(digest, record["sha256"])
             self.assertEqual((vertices.shape, faces.shape), ((3, 3), (1, 3)))
             np.testing.assert_array_equal(faces.reshape(-1), [0, 1, 2])
+
+    def test_exact_triangle_accessor_budget_is_still_accepted(self):
+        with TemporaryDirectory() as tmp:
+            raw = overbudget_index_glb(index_count=25_000 * 3)
+            path = Path(tmp) / "model.glb"
+            path.write_bytes(raw)
+            record = {"size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+            vertices, faces, _ = load_worldforge_glb(path, record)
+            self.assertEqual(vertices.shape, (3, 3))
+            self.assertEqual(faces.shape, (25_000, 3))
+
+    def test_exact_vertex_budget_is_accepted_and_overbudget_requires_review(self):
+        with TemporaryDirectory() as tmp:
+            raw = overbudget_index_glb(index_count=3, position_count=25_000)
+            path = Path(tmp) / "exact.glb"
+            path.write_bytes(raw)
+            record = {"size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+            vertices, faces, _ = load_worldforge_glb(path, record)
+            self.assertEqual(vertices.shape, (25_000, 3))
+            self.assertEqual(faces.shape, (1, 3))
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            job = make_worldforge_job(root, overbudget_index_glb(
+                index_count=3, position_count=25_001))
+            result = review(job, root / "reports")
+            report = json.loads((result / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["status"], "manual-review")
+            self.assertEqual(report["reason"], "ACCESSOR_COUNT_LIMIT")
+            self.assertEqual(list(result.glob("*.bmp")), [])
+
+    def test_cached_accessor_limit_reason_is_recomputed(self):
+        raw = synthetic_glb()
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            job = make_worldforge_job(root, raw)
+            result = review(job, root / "reports")
+            report_path = result / "report.json"
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            report["status"] = "manual-review"
+            report["reason"] = "ACCESSOR_COUNT_LIMIT"
+            report_path.write_text(json.dumps(report), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "WORLD_FORGE_CACHE_INVALID"):
+                review(job, root / "reports")
+
+    def test_valid_overbudget_accessor_is_manual_review_and_cache_replays(self):
+        raw = overbudget_index_glb()
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            jobs = root / "jobs"
+            jobs.mkdir()
+            job = make_worldforge_job(jobs, raw)
+            output = root / "reports"
+            first = io.StringIO()
+            with redirect_stdout(first):
+                scan(jobs, output, limit=1)
+            result = Path(first.getvalue().strip())
+            report_path = result / "report.json"
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(report["status"], "manual-review")
+            self.assertEqual(report["reason"], "ACCESSOR_COUNT_LIMIT")
+            self.assertEqual(list(result.glob("*.bmp")), [])
+            self.assertEqual(review(job, output), result)
+            replay = io.StringIO()
+            with redirect_stdout(replay):
+                scan(jobs, output, limit=1)
+            self.assertEqual(replay.getvalue(), "")
+
+    def test_overbudget_accessor_rejects_bad_counts_bounds_and_payloads(self):
+        malformed_counts = (
+            lambda doc: doc["accessors"][1].update(count=True),
+            lambda doc: doc["accessors"][1].update(count=75_003.0),
+            lambda doc: doc["accessors"][1].update(count=0),
+            lambda doc: doc["accessors"][1].update(count=-1),
+            lambda doc: doc["accessors"][1].pop("count"),
+        )
+        for index, mutate in enumerate(malformed_counts):
+            with self.subTest(case=f"count-{index}"), TemporaryDirectory() as tmp:
+                raw = modify_glb(mutate)
+                root = Path(tmp)
+                job = make_worldforge_job(root, raw)
+                with self.assertRaisesRegex(ValueError, "ACCESSOR_COUNT_INVALID"):
+                    review(job, root / "reports")
+                self.assertEqual(list((root / "reports").rglob("report.json")), [])
+
+        bad_inputs = (
+            (modify_glb(lambda doc: doc["accessors"][1].update(count=75_003)),
+             "ACCESSOR_BYTES_OUT_OF_BOUNDS"),
+            (overbudget_index_glb(index_count=75_001), "INDICES_INVALID"),
+            (overbudget_index_glb(invalid_index=True), "INDICES_INVALID"),
+            (overbudget_index_glb(nonfinite_vertex=True), "VERTICES_NONFINITE"),
+            (overbudget_index_glb(index_count=3, position_count=25_001,
+                                  nonfinite_vertex=True), "VERTICES_NONFINITE"),
+        )
+        for index, (raw, reason) in enumerate(bad_inputs):
+            with self.subTest(case=f"payload-{index}"), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                job = make_worldforge_job(root, raw)
+                with self.assertRaisesRegex(ValueError, reason):
+                    review(job, root / "reports")
+                self.assertEqual(list((root / "reports").rglob("report.json")), [])
+
+    def test_overbudget_primitive_does_not_hide_invalid_sibling(self):
+        raw = overbudget_index_glb(sibling_indices=[0, 1, 3])
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            job = make_worldforge_job(root, raw)
+            with self.assertRaisesRegex(ValueError, "INDICES_INVALID"):
+                review(job, root / "reports")
+            self.assertEqual(list((root / "reports").rglob("report.json")), [])
+
+    def test_repeated_mesh_references_exceed_stream_work_budget_fail_closed(self):
+        raw = overbudget_index_glb(root_references=110)
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            job = make_worldforge_job(root, raw)
+            with self.assertRaisesRegex(ValueError, "SCENE_ACCESSOR_REVIEW_WORK_LIMIT"):
+                review(job, root / "reports")
+            self.assertEqual(list((root / "reports").rglob("report.json")), [])
+
+    def test_manual_review_cache_rejects_unknown_reason_and_changed_source(self):
+        raw = overbudget_index_glb()
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            job = make_worldforge_job(root, raw)
+            cached = review(job, root / "reports")
+            report_path = cached / "report.json"
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            report["reason"] = "UNTRUSTED_REASON"
+            report_path.write_text(json.dumps(report), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "WORLD_FORGE_CACHE_INVALID"):
+                review(job, root / "reports")
+            report["reason"] = "ACCESSOR_COUNT_LIMIT"
+            report_path.write_text(json.dumps(report), encoding="utf-8")
+            model = job / "model.glb"
+            model.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+            with self.assertRaisesRegex(ValueError, "SOURCE_SHA256_MISMATCH"):
+                review(job, root / "reports")
 
 
     def test_duplicate_keys_rejected_before_model_decode(self):

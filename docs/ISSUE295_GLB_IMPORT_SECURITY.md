@@ -27,6 +27,13 @@ The protected GLB2 container preflight `tools/glb_container_preflight.py` remain
 - Retain existing **128 nodes**, **32 meshes**, **128 accessors/views**, **25k vertices**, **25k triangles**, scene expansion **1024 visits** and node traversal **depth <= 8** gates. The typed model/PBR path retains its own separate budgets.
 - SHA-recheck a cached WorldForge source before reusing an existing report. Check the report's schema/engine/job/receipt/model identity and all six preview BMP SHA-256 values (if status=reviewed); reject tampering or changed source rather than returning a stale success.
 - Only known valid-but-unsupported geometry states may write `manual-review`; corrupt GLB framing, invalid accessors/metadata and source mismatches abort without publishing `report.json`. Fresh reports are staged and atomically renamed.
+- A cached `ACCESSOR_COUNT_LIMIT` review reparses the SHA-verified source and is reused only if the same typed over-budget result is reproduced. Unknown reasons and forged count-limit reports fail closed.
+
+### Valid geometry above the accessor budget
+
+Positive integer accessor counts above the existing 25,000-vertex or 75,000-index ceiling are not rejected as malformed solely because of their size. The importer first validates metadata, buffer-view layout and complete byte bounds. WorldForge then checks every position and index in bounded chunks, including finite transformed positions, triangle alignment, index ranges and sibling primitives. It allocates no over-budget mesh arrays for silhouette rendering. Only after the entire referenced scene passes does a dedicated `ACCESSOR_COUNT_LIMIT` signal produce a `manual-review` report. A separate 8,388,608-item scene-wide work cap bounds repeated accessor references; crossing it aborts without a report because the complete scene was not validated.
+
+Missing, boolean, non-integer, null, zero and negative counts remain `ACCESSOR_COUNT_INVALID`. Out-of-bounds payloads, invalid indices, non-finite vertices, invalid transforms or a corrupt sibling primitive still abort without a report. The established file, JSON, accessor, buffer-view, vertex and triangle limits are unchanged. These behaviors are covered by synthetic GLB2 fixtures; they do not reproduce the historical production model or prove live service recovery.
 
 ### WorldForge sources beyond the review budget
 
