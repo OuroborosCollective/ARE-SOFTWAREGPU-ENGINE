@@ -1,0 +1,110 @@
+name: PR work provenance warning
+
+on:
+  pull_request_target:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  check-provenance:
+    name: Check work provenance sections
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check PR body and publish warning
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const requiredSections = [
+              'Arbeitspaket und Ziel',
+              'Repository und Zielbranch',
+              'Exakter Quellcommit',
+              'Issue, PR oder historische Referenz',
+              'Technischer Scope und Vertragsgrenze',
+              'Eingaben und Provenienz',
+              'Receipts und maschinenlesbare Evidence',
+              'Messwerte oder Prüfergebnis',
+              'Validierung',
+              'Evidenzgrenzen und offene Punkte',
+              'Logbuch- und Dokumentationsziele'
+            ];
+
+            const body = context.payload.pull_request?.body || '';
+            const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const missing = [];
+
+            for (const title of requiredSections) {
+              const pattern = new RegExp(
+                `^##\\s+${escapeRegExp(title)}\\s*$([\\s\\S]*?)(?=^##\\s|$)`,
+                'im'
+              );
+              const match = body.match(pattern);
+              const content = match ? match[1].replace(/<!--([\\s\\S]*?)-->/g, '').trim() : '';
+              if (!content || /^(_|\.\.\.|TODO|TBD|noch offen)$/i.test(content)) {
+                missing.push(title);
+              }
+            }
+
+            const marker = '<!-- are-work-provenance-check -->';
+            const templateUrl = 'https://github.com/OuroborosCollective/ARE-SOFTWAREGPU-ENGINE/blob/main/.github/ISSUE_TEMPLATE/work-provenance.yml';
+            let message;
+
+            if (missing.length) {
+              core.warning(`Missing provenance sections: ${missing.join(', ')}`);
+              message = `${marker}
+            ## Arbeitsprovenienz unvollständig
+
+            Diese PR enthält noch nicht alle erforderlichen Provenienzabschnitte. Bitte ergänze die folgenden Angaben:
+
+            ${missing.map((item) => `- [ ] **${item}**`).join('\n')}
+
+            Die Prüfung ist eine Warnung und blockiert den Merge nicht automatisch. Verwende als Strukturhilfe das [Arbeitsprovenienz-Template](${templateUrl}).
+
+            Erforderlich sind insbesondere der exakte Source-Commit, Asset-/Fixture-Hashes, Receipts, Messwerte, Testkommandos, Evidenzgrenzen und die Zielpfade im Logbuch.`;
+            } else {
+              message = `${marker}
+            ## Arbeitsprovenienz erkannt
+
+            Die erforderlichen Provenienzabschnitte wurden im PR-Text gefunden. Bitte prüfe weiterhin, dass die Angaben mit den Receipts, Source-Hashes und Testlogs übereinstimmen.`;
+            }
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              per_page: 100
+            });
+            const previous = comments.find((comment) =>
+              comment.user?.type === 'Bot' && comment.body?.includes(marker)
+            );
+
+            if (previous) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: previous.id,
+                body: message
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body: message
+              });
+            }
+
+            core.summary
+              .addHeading('Arbeitsprovenienz')
+              .addRaw(missing.length
+                ? `Warnung: ${missing.length} erforderliche Abschnitte fehlen.`
+                : 'Alle erforderlichen Provenienzabschnitte wurden erkannt.')
+              .addTable([
+                [{data: 'Status', header: true}, {data: 'Wert', header: true}],
+                ['Fehlende Abschnitte', String(missing.length)],
+                ['PR', `#${context.issue.number}`]
+              ])
+              .write();
