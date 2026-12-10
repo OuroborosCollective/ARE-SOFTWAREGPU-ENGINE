@@ -7,6 +7,7 @@ Supports geometry + constant material color ONLY, not full glTF/PBR/animations.
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import hashlib
 import json
 import math
@@ -27,6 +28,25 @@ RECEIPT_PROTOCOL = "are.aurion.offline-render-receipt.v1"
 MAX_GLB_BYTES = 8_388_608
 MAX_VERTICES = 25_000
 MAX_TRIANGLES = 25_000
+MAX_ACCESSOR_REVIEW_ITEMS = MAX_GLB_BYTES
+_ACCESSOR_CHUNK_ITEMS = 4096
+
+
+@dataclass(frozen=True)
+class _AccessorLayout:
+    count: int
+    components: int
+    dtype: np.dtype
+    offset: int
+    stride: int
+
+
+class AccessorCountLimitReview(ValueError):
+    """A bounded, structurally valid WorldForge mesh needs human review."""
+    reason = "ACCESSOR_COUNT_LIMIT"
+
+    def __init__(self):
+        super().__init__(self.reason)
 
 
 def _glb_unique_keys(pairs):
@@ -64,11 +84,14 @@ def _clean_number(value, low, high):
         raise ValueError("CAMERA_PARAMETER_OUT_OF_RANGE")
     return float(value)
 
-def _read_accessor(doc, binary, accessor_index, typ):
+def _accessor_layout(doc, binary, accessor_index, typ):
     accessors = doc.get("accessors", [])
-    if not isinstance(accessor_index, int) or not 0 <= accessor_index < len(accessors):
+    if (not isinstance(accessors, list) or type(accessor_index) is not int
+            or not 0 <= accessor_index < len(accessors)):
         raise ValueError("ACCESSOR_INDEX_INVALID")
     a = accessors[accessor_index]
+    if not isinstance(a, dict):
+        raise ValueError("ACCESSOR_INDEX_INVALID")
     if a.get("sparse") is not None:
         raise ValueError("SPARSE_ACCESSOR_UNSUPPORTED")
     if a.get("type") != typ:
@@ -83,14 +106,16 @@ def _read_accessor(doc, binary, accessor_index, typ):
     else:
         raise ValueError("ACCESSOR_COMPONENT_UNSUPPORTED")
     count = a.get("count")
-    ceiling = MAX_VERTICES if typ == "VEC3" else MAX_TRIANGLES * 3
-    if type(count) is not int or not 1 <= count <= ceiling:
-        raise ValueError("ACCESSOR_COUNT_LIMIT")
+    if type(count) is not int or count < 1:
+        raise ValueError("ACCESSOR_COUNT_INVALID")
     views = doc.get("bufferViews", [])
     vi = a.get("bufferView")
-    if type(vi) is not int or not 0 <= vi < len(views):
+    if (not isinstance(views, list) or type(vi) is not int
+            or not 0 <= vi < len(views)):
         raise ValueError("BUFFER_VIEW_INVALID")
     view = views[vi]
+    if not isinstance(view, dict):
+        raise ValueError("BUFFER_VIEW_INVALID")
     if view.get("buffer") != 0:
         raise ValueError("EXTERNAL_BUFFER_UNSUPPORTED")
     elem_bytes = components * dtype.itemsize
@@ -106,8 +131,48 @@ def _read_accessor(doc, binary, accessor_index, typ):
         offset + span > len(binary) or offset + inner + (count - 1) * stride + elem_bytes > len(binary)):
         raise ValueError("ACCESSOR_BYTES_OUT_OF_BOUNDS")
     begin = offset + inner
-    return np.ndarray(shape=(count, components), dtype=dtype, buffer=binary,
-                      offset=begin, strides=(stride, dtype.itemsize)).copy()
+    return _AccessorLayout(count, components, dtype, begin, stride)
+
+
+def _accessor_array(binary, layout):
+    return np.ndarray(shape=(layout.count, layout.components), dtype=layout.dtype,
+                      buffer=binary, offset=layout.offset,
+                      strides=(layout.stride, layout.dtype.itemsize)).copy()
+
+
+def _accessor_chunks(binary, layout):
+    for start in range(0, layout.count, _ACCESSOR_CHUNK_ITEMS):
+        count = min(_ACCESSOR_CHUNK_ITEMS, layout.count - start)
+        yield np.ndarray(shape=(count, layout.components), dtype=layout.dtype,
+                         buffer=binary, offset=layout.offset + start * layout.stride,
+                         strides=(layout.stride, layout.dtype.itemsize))
+
+
+def _read_accessor(doc, binary, accessor_index, typ):
+    layout = _accessor_layout(doc, binary, accessor_index, typ)
+    ceiling = MAX_VERTICES if typ == "VEC3" else MAX_TRIANGLES * 3
+    if layout.count > ceiling:
+        raise ValueError("ACCESSOR_COUNT_LIMIT")
+    return _accessor_array(binary, layout)
+
+
+def _validate_streamed_primitive(binary, positions, indices, transform):
+    if indices.count % 3:
+        raise ValueError("INDICES_INVALID")
+    for xyz in _accessor_chunks(binary, positions):
+        if not np.isfinite(xyz).all():
+            raise ValueError("VERTICES_NONFINITE")
+        homogeneous = np.ones((len(xyz), 4), dtype=np.float64)
+        homogeneous[:, :3] = xyz
+        world = (transform @ homogeneous.T).T
+        if not np.isfinite(world).all() or np.any(np.abs(world[:, 3]) < 1e-9):
+            raise ValueError("VERTEX_TRANSFORM_INVALID")
+        transformed = (world[:, :3] / world[:, 3, None]).astype(np.float32)
+        if not np.isfinite(transformed).all():
+            raise ValueError("VERTEX_TRANSFORM_INVALID")
+    for chunk in _accessor_chunks(binary, indices):
+        if np.max(chunk) >= positions.count:
+            raise ValueError("INDICES_INVALID")
 
 
 def _node_matrix(node):
@@ -235,8 +300,10 @@ def _load_glb(path: Path, expected: dict, *, worldforge: bool):
     nodes = doc.get("nodes", [])
     all_vertices, all_faces = [], []
     vertex_count = triangle_count = visits = 0
+    accessor_count_exceeded = False
+    accessor_review_items = 0
     def walk(node_idx, parent, active, depth=0):
-        nonlocal vertex_count, triangle_count, visits
+        nonlocal vertex_count, triangle_count, visits, accessor_count_exceeded, accessor_review_items
         visits += 1
         if visits > 1024:
             raise ValueError("SCENE_EXPANSION_LIMIT")
@@ -253,8 +320,23 @@ def _load_glb(path: Path, expected: dict, *, worldforge: bool):
                 if primitive.get("mode", 4) != 4 or "indices" not in primitive:
                     raise ValueError("PRIMITIVE_MODE_UNSUPPORTED")
                 p_idx = primitive.get("attributes", {}).get("POSITION")
-                xyz = _read_accessor(doc, binary, p_idx, "VEC3")
-                indices = _read_accessor(doc, binary, primitive["indices"], "SCALAR").reshape(-1)
+                if worldforge:
+                    position_layout = _accessor_layout(doc, binary, p_idx, "VEC3")
+                    index_layout = _accessor_layout(doc, binary, primitive["indices"], "SCALAR")
+                    accessor_review_items += position_layout.count + index_layout.count
+                    if accessor_review_items > MAX_ACCESSOR_REVIEW_ITEMS:
+                        raise ValueError("SCENE_ACCESSOR_REVIEW_WORK_LIMIT")
+                    over_accessor_budget = (position_layout.count > MAX_VERTICES or
+                                            index_layout.count > MAX_TRIANGLES * 3)
+                    if over_accessor_budget or accessor_count_exceeded:
+                        _validate_streamed_primitive(binary, position_layout, index_layout, transform)
+                        accessor_count_exceeded = accessor_count_exceeded or over_accessor_budget
+                        continue
+                    xyz = _accessor_array(binary, position_layout)
+                    indices = _accessor_array(binary, index_layout).reshape(-1)
+                else:
+                    xyz = _read_accessor(doc, binary, p_idx, "VEC3")
+                    indices = _read_accessor(doc, binary, primitive["indices"], "SCALAR").reshape(-1)
                 if len(indices) % 3 or np.max(indices) >= len(xyz):
                     raise ValueError("INDICES_INVALID")
                 if not np.isfinite(xyz).all():
@@ -277,6 +359,8 @@ def _load_glb(path: Path, expected: dict, *, worldforge: bool):
 
     for root_node in scenes[scene_idx].get("nodes", []):
         walk(root_node, np.eye(4, dtype=np.float64), set())
+    if accessor_count_exceeded:
+        raise AccessorCountLimitReview()
     if not all_faces:
         raise ValueError("NO_SUPPORTED_TRIANGLE_GEOMETRY")
     vertices = np.concatenate(all_vertices)
