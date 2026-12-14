@@ -106,17 +106,29 @@ def release_download_plan(release, tag, names):
     return selected
 
 
+SECRET_PATTERN = re.compile(r"(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?i:bearer|token)\s+\S+)")
+
+
+def child_error_tail(errors, limit=600):
+    """The last bytes of a child's stderr, with anything token-like removed."""
+    errors.seek(0, 2)
+    errors.seek(max(0, errors.tell() - limit))
+    text = errors.read().decode("utf-8", "replace").strip()
+    return SECRET_PATTERN.sub("[REDACTED]", text) or "(no error output)"
+
+
 def download_to_file(args, destination, expected_size):
     """Bound the actual transport, reject truncation and remove only our partial file."""
     check_download_budget([expected_size])
     destination = Path(destination)
     created = False
     try:
-        with destination.open("xb") as output:
+        with destination.open("xb") as output, tempfile.TemporaryFile() as errors:
             created = True
             count = 0
             # No downloaded body is held in memory. One extra byte detects a lying size.
-            with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+            # The child's stderr goes to a file (a pipe could block it) and its tail is reported on failure (#394).
+            with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=errors) as process:
                 try:
                     while True:
                         chunk = process.stdout.read(min(65536, expected_size + 1 - count))
@@ -126,8 +138,10 @@ def download_to_file(args, destination, expected_size):
                         if count > expected_size:
                             raise ReleaseGateError("Downloaded bytes exceed the admitted byte budget")
                         output.write(chunk)
-                    if process.wait(timeout=60) != 0:
-                        raise ReleaseGateError("Release asset download process failed")
+                    status = process.wait(timeout=60)
+                    if status != 0:
+                        raise ReleaseGateError(f"Release asset download process failed (exit {status}): "
+                                               + child_error_tail(errors))
                 finally:
                     if process.poll() is None:
                         process.kill()
