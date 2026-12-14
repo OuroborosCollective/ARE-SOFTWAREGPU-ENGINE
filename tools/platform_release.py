@@ -106,6 +106,9 @@ def release_download_plan(release, tag, names):
     return selected
 
 
+# gh refuses raw output that contains terminal escape bytes, which every installer, wheel and ZIP does (#394, v1.2.77).
+# These bytes only go into our pipe and a bounded file, never to a terminal.
+BINARY_OUTPUT = ("--allow-escape-sequences",)
 SECRET_PATTERN = re.compile(r"(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?i:bearer|token)\s+\S+)")
 
 
@@ -162,7 +165,7 @@ def download_release_files(repo, tag, names, output):
     for asset in selected:
         # Address the admitted immutable asset ID, never a glob or mutable filename.
         download_to_file(["gh", "api", f"repos/{repo}/releases/assets/{asset['id']}",
-                          "--header", "Accept: application/octet-stream"],
+                          "--header", "Accept: application/octet-stream", *BINARY_OUTPUT],
                          Path(output) / asset["name"], asset["size"])
 
 
@@ -181,7 +184,7 @@ def stage_from_main(repo, sha, tag, output):
         for artifact in artifacts:
             target = Path(temporary) / str(artifact["id"])
             archive = Path(temporary) / (str(artifact["id"]) + ".zip")
-            download_to_file(["gh", "api", f"{base}/actions/artifacts/{artifact['id']}/zip"],
+            download_to_file(["gh", "api", f"{base}/actions/artifacts/{artifact['id']}/zip", *BINARY_OUTPUT],
                              archive, artifact["size_in_bytes"])
             platform, = [platform for platform in DESKTOP_JOBS if f"-{platform}-" in artifact["name"]]
             extract_desktop_artifact(archive, artifact["digest"], platform, tag, target)

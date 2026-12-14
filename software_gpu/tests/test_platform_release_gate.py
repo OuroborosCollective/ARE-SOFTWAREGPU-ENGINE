@@ -241,6 +241,22 @@ class DownloadBudgetTests(unittest.TestCase):
                 platform_release.download_to_file([sys.executable, "-c", "print('replace')"], output, 4)
             self.assertEqual(b"good", output.read_bytes())
 
+    def test_binary_release_downloads_let_gh_pass_escape_bytes_to_our_pipe(self):
+        # Issue #394, v1.2.77: gh refused every installer and wheel with "the response contains terminal escape
+        # sequences; pass --allow-escape-sequences". The bytes only go into our pipe and file, never to a terminal.
+        calls = []
+        release = {"tag_name": "v1.2.77", "draft": False,
+                   "assets": [{"id": 7, "name": "checksums.txt", "size": 4, "state": "uploaded"}]}
+        with patch.object(platform_release, "api", return_value=release), \
+                patch.object(platform_release, "release_download_plan", return_value=release["assets"]), \
+                patch.object(platform_release, "download_to_file",
+                             side_effect=lambda args, destination, size: calls.append(args)), \
+                tempfile.TemporaryDirectory() as folder:
+            platform_release.download_release_files("o/r", "v1.2.77", ["checksums.txt"], folder)
+        self.assertEqual(1, len(calls))
+        self.assertIn("--allow-escape-sequences", calls[0])
+        self.assertIn("repos/o/r/releases/assets/7", calls[0], "still the immutable asset id, never a name")
+
     def test_a_failed_download_reports_the_child_error_without_secrets(self):
         # Issue #394: every release since 1.2.52 failed with only "Release asset download process failed",
         # because the child's stderr was discarded.
