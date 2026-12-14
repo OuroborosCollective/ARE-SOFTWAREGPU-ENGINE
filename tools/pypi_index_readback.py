@@ -14,6 +14,10 @@ from urllib.request import Request, urlopen
 
 
 PROJECT = "ouroboroscollective-softwaregpu"
+# After a successful upload PyPI can answer 404 for minutes before it serves the new version (#394, v1.2.78:
+# ~40 s were not enough). The post-upload readback waits up to about five minutes; the pre-upload probe never waits.
+READBACK_ATTEMPTS = 31
+READBACK_DELAY_SECONDS = 10
 
 
 def validate_registry_payload(payload: dict, artifacts, version: str) -> None:
@@ -85,7 +89,7 @@ def main() -> int:
         raise SystemExit(str(exc)) from None
     url = f"https://pypi.org/pypi/{PROJECT}/{version}/json"
     error = None
-    for attempt in range(6):
+    for attempt in range(READBACK_ATTEMPTS):
         try:
             with urlopen(Request(url, headers={"Accept": "application/json"}), timeout=20) as response:
                 if response.status != 200:
@@ -107,11 +111,11 @@ def main() -> int:
                         output.write("exists=false\n")
                 print("PYPI_VERSION_NOT_YET_PUBLISHED", version)
                 return 0
-            error = type(exc).__name__
+            error = f"HTTP {exc.code}" if isinstance(exc, HTTPError) else type(exc).__name__
             if args.probe_existing:
                 break
-            if attempt < 5:
-                time.sleep(8)
+            if attempt < READBACK_ATTEMPTS - 1:
+                time.sleep(READBACK_DELAY_SECONDS)
     print("PYPI_READBACK_BLOCKED: " + str(error), file=sys.stderr)
     return 1
 
