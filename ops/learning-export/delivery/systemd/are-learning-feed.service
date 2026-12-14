@@ -1,0 +1,22 @@
+[Unit]
+Description=Feed our game models to World Forge Blender so ARE SoftwareGPU keeps learning (owner choice 2026-12-13)
+ConditionPathExists=/var/lib/unityarpg/.local/state/are-softwaregpu/learning-v1.sqlite3
+
+[Service]
+Type=oneshot
+User=unityarpg
+Group=unityarpg
+UMask=0077
+WorkingDirectory=/var/lib/unityarpg
+ExecStart=/opt/are-export-delivery/venv/bin/python -I /opt/are-export-delivery/feed_game_models.py --limit 20
+Environment=HOME=/var/lib/unityarpg
+Environment=PYTHONDONTWRITEBYTECODE=1
+ProtectSystem=strict
+ReadWritePaths=/var/lib/unityarpg/.local/state/are-softwaregpu/export-receipts /var/lib/unityarpg/.local/share/are-arpg/worldforge-blender /var/lib/unityarpg/.config/blender /var/lib/unityarpg/.cache
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+MemoryMax=3G
+CPUQuota=100%
+Nice=15
+TimeoutStartSec=3h

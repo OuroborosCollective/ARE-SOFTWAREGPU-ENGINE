@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily ARE learning feed from our game models
+
+[Timer]
+OnCalendar=*-*-* 03:41:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

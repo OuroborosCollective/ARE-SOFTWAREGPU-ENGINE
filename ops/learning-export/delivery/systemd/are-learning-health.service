@@ -1,0 +1,23 @@
+[Unit]
+Description=Daily ARE SoftwareGPU learning health check (runtime and regression tests, staleness warning)
+ConditionPathExists=/var/lib/unityarpg/.local/state/are-softwaregpu/learning-v1.sqlite3
+
+[Service]
+Type=oneshot
+User=unityarpg
+Group=unityarpg
+UMask=0077
+WorkingDirectory=/var/lib/unityarpg
+ExecStart=/opt/are-export-delivery/venv/bin/python -I /opt/are-export-delivery/health.py
+Environment=HOME=/var/lib/unityarpg
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=HF_HUB_DISABLE_TELEMETRY=1
+ProtectSystem=strict
+ReadWritePaths=/var/lib/unityarpg/.local/state/are-softwaregpu/export-receipts
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+MemoryMax=768M
+CPUQuota=50%
+Nice=15
+TimeoutStartSec=40min

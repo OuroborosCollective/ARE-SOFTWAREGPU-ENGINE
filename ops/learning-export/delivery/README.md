@@ -1,0 +1,25 @@
+# Learning delivery, game-model feed and health check
+
+Deployed on the Ashen Crypt VPS since 2026-12-13. These three jobs sit around the existing stage service
+(`../are-learning-export-stage.*`). None of them changes the learner, the export bridge or the review.
+
+| Job | Unit (timer) | What it does |
+|---|---|---|
+| `deliver.py` | `are-learning-export-deliver` (hourly) | Uploads each staged 1,500-record batch with its manifest and stream context to the private Hugging Face dataset in one commit. It reads every file back byte for byte at the pinned commit, and only then acknowledges a pending batch through the bridge's own `ack-readback`. Hugging Face first, Google Drive second (`DRIVE_NOT_CONFIGURED` until a Drive credential exists). A batch is never acknowledged without a verified readback. The dataset must be private at upload and at acknowledgement. The stream's manifest inventory is checked at a pinned head with the bridge's `validate_destination_history`, and the commit uses that head as its parent. Only selected batches are read, so a damaged old batch cannot block new ones. |
+| `feed_game_models.py` | `are-learning-feed` (daily, max 20 models) | The learner only learns from completed authoring jobs. This feeds the game's own static models to the World Forge Blender queue: headless Blender exports each FBX/glTF to one self-contained GLB (the queue refuses external textures). It checks the review's limits with a margin (vertices per POSITION accessor, indices, GLB bytes, static geometry only) and never submits a file twice. A job the queue failed, or a model whose export keeps failing, is retried twice and then quarantined. The state file is replaced atomically. |
+| `health.py` | `are-learning-health` (daily) | Runs the runtime tests on a copy of the real learning DB, warns when no measurement arrived for 3 days and writes `export-receipts/health.json`. |
+
+## Security
+- Units run as the DB owner (`unityarpg`) with `UMask=0077`, `ProtectSystem=strict` and narrow `ReadWritePaths`. The feeder runs without network (`PrivateNetwork=yes`).
+- The Hugging Face token is read from a `0600` file (`ARE_HF_TOKEN_FILE`) and is never logged or stored here.
+- Paths in the units and scripts are this deployment's; adjust them after reading the actual deployment.
+
+## Tests
+```
+cd ops/learning-export/delivery/tests
+<delivery venv>/bin/python -m unittest test_deliver test_feed_game_models test_health test_learning_pipeline -v
+```
+- `test_deliver` (7), `test_feed_game_models` (10) and `test_health` (4) run anywhere. They replace Hugging Face, the bridge, Blender and the queue, and build synthetic batches and GLBs.
+- `test_learning_pipeline` (8) drives the deployed engine and bridge on a temporary copy of the deployed learning DB. Without a deployment it skips, unless `ARE_REQUIRE_DEPLOYMENT=1` (set by `health.py`) makes that a failure. Override the paths with `ARE_LEARNING_DB`, `ARE_ENGINE_PY` and `ARE_BRIDGE_CWD`.
+
+Every rule was first shown by a failing test (red) and then implemented.
