@@ -241,6 +241,19 @@ class DownloadBudgetTests(unittest.TestCase):
                 platform_release.download_to_file([sys.executable, "-c", "print('replace')"], output, 4)
             self.assertEqual(b"good", output.read_bytes())
 
+    def test_a_failed_download_reports_the_child_error_without_secrets(self):
+        # Issue #394: every release since 1.2.52 failed with only "Release asset download process failed",
+        # because the child's stderr was discarded.
+        code = ("import sys;sys.stdout.buffer.write(b'go');"
+                "sys.stderr.write('HTTP 404: Not Found (token ghs_abcdefghijklmnopqrstuvwxyz0123456789)\\n');sys.exit(1)")
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "asset.bin"
+            with self.assertRaises(release_gate.ReleaseGateError) as caught:
+                platform_release.download_to_file([sys.executable, "-c", code], target, 4)
+            self.assertIn("HTTP 404: Not Found", str(caught.exception))
+            self.assertNotIn("ghs_abcdefghijklmnopqrstuvwxyz0123456789", str(caught.exception))
+            self.assertFalse(target.exists())
+
     def test_action_artifact_budget_rejects_excess_before_transfer(self):
         platform_release.check_download_budget([1024, 4096])
         for sizes in ([0], [True], [512 * 1024 * 1024 + 1], [512 * 1024 * 1024] * 3):
