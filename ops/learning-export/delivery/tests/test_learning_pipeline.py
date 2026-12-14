@@ -23,6 +23,8 @@ BRIDGE_CWD = os.environ.get("ARE_BRIDGE_CWD", "/opt/are-learning-export/current"
 DELIVER = Path(__file__).resolve().parents[1] / "deliver.py"
 # These runtime tests drive the deployed engine on a copy of the deployed learning database; elsewhere they skip.
 DEPLOYED = REAL_DB.is_file() and Path(ENGINE_PY).is_file() and Path(BRIDGE_CWD).is_dir()
+# The health check sets ARE_REQUIRE_DEPLOYMENT=1: then a missing deployment fails instead of skipping.
+REQUIRED = os.environ.get("ARE_REQUIRE_DEPLOYMENT") == "1"
 
 LEARN = r'''
 import hashlib, json, sys
@@ -45,9 +47,10 @@ def load_deliver():
     return module
 
 
-@unittest.skipUnless(DEPLOYED, "needs the deployed learning database, engine and export bridge")
+@unittest.skipUnless(DEPLOYED or REQUIRED, "needs the deployed learning database, engine and export bridge")
 class LearningPipeline(unittest.TestCase):
     def setUp(self):
+        self.assertTrue(DEPLOYED, "ARE_REQUIRE_DEPLOYMENT=1 but the deployed database, engine or bridge is missing")
         self.tmp = Path(tempfile.mkdtemp(prefix="are-learning-test-"))
         self.db = self.tmp / "learning-v1.sqlite3"
         # The backup API copies a consistent snapshot even while the services read the real file.
@@ -120,6 +123,7 @@ class LearningPipeline(unittest.TestCase):
     def deliver_module(self):
         deliver = load_deliver()
         deliver.DB, deliver.STAGING, deliver.RECEIPTS = self.db, self.staging, self.tmp / "receipts"
+        deliver.BRIDGE_PY, deliver.BRIDGE_CWD = ENGINE_PY, BRIDGE_CWD
         return deliver
 
     def fake_upload(self, calls, revision="a" * 40):
@@ -131,7 +135,8 @@ class LearningPipeline(unittest.TestCase):
                 readback[role] = Path(shutil.copy(path, workdir / role / path.name))
             uri = {role: f"https://huggingface.co/datasets/Thorsu/are-softwaregpu-learning/blob/{revision}/data/s/{p.name}"
                    for role, p in files.items()}
-            return {"target": "huggingface", "revision": revision, "uri": uri, "readback": readback}
+            return {"target": "huggingface", "revision": revision, "uri": uri, "readback": readback,
+                    "still_private": lambda: True}
         return to_hf
 
     def state(self, batch_id):
@@ -188,6 +193,12 @@ class LearningPipeline(unittest.TestCase):
             def __init__(self, token):
                 pass
 
+            def repo_info(self, repo_id, repo_type):
+                return type("Info", (), {"private": True, "sha": "0" * 40})()
+
+            def list_repo_files(self, repo_id, repo_type, revision):
+                return []
+
             def create_commit(self, **kwargs):
                 return type("Commit", (), {"oid": "b" * 40})()
 
@@ -200,7 +211,9 @@ class LearningPipeline(unittest.TestCase):
         token = tmp / "token"
         token.write_text("hf_test")
         deliver.TOKEN = token
-        manifest, files = next(deliver.staged())
+        manifest = json.loads(next(self.staging.glob("*.manifest.json")).read_text())
+        files = deliver.staged_files(manifest["batch_id"])
+        deliver.destination_history = lambda manifest, inventory: {"same_batch_present": False}
         with self.assertRaisesRegex(RuntimeError, "HF_READBACK_BYTES"):
             deliver.to_huggingface(manifest, files, tmp / "work")
 
@@ -209,8 +222,12 @@ class LearningPipeline(unittest.TestCase):
         deliver = self.deliver_module()
         batch = next(self.staging.glob("*-*.jsonl"))
         batch.write_bytes(batch.read_bytes()[:-2] + b"\n")
-        with self.assertRaisesRegex(RuntimeError, "STAGED_BATCH_BYTES"):
-            list(deliver.staged())
+        calls = []
+        deliver.targets = lambda: (self.fake_upload(calls),)
+        self.assertEqual(1, deliver.main([]))
+        self.assertEqual([], calls, "A batch whose bytes differ from its manifest is never uploaded")
+        batch_id = json.loads(next(self.staging.glob("*.manifest.json")).read_text())["batch_id"]
+        self.assertEqual("pending", self.state(batch_id))
 
 
 if __name__ == "__main__":

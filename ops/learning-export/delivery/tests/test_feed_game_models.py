@@ -123,6 +123,41 @@ class FeedGameModels(unittest.TestCase):
         real.MAX_GLB_BYTES = 4096
         self.assertIn("BYTES", limits(glb(300, 300, padding=5000)))
 
+    def test_a_model_that_fails_preparation_three_times_is_quarantined(self):
+        # Review of PR #398: a model whose Blender export always fails was retried forever, costing a Blender run
+        # (up to 15 min) every day.
+        calls = []
+
+        def broken(path, workdir):
+            calls.append(path.name)
+            if path.name == "one.fbx":
+                raise RuntimeError("GLB_EXPORT_FAILED")
+            return path, 5000
+        self.feeder.prepare = broken
+        for _ in range(4):
+            self.feeder.run(limit=50)
+        self.assertEqual(3, calls.count("one.fbx"), "First try plus two retries, then never again")
+        state = json.loads(self.feeder.STATE.read_text())
+        self.assertIn("one.fbx", " ".join(v["path"] for v in state["quarantined"].values()))
+
+    def test_a_crash_while_saving_never_destroys_the_previous_state(self):
+        # Review of PR #398: the state was rewritten in place, so a crash mid-write could truncate it.
+        self.feeder.run(limit=1)
+        before = self.feeder.STATE.read_text()
+        real_replace = os.replace
+
+        def crash(src, dst):
+            raise OSError("DISK_FULL")
+        os.replace = crash
+        try:
+            with self.assertRaises(OSError):
+                self.feeder.run(limit=1)
+        finally:
+            os.replace = real_replace
+        self.assertEqual(before, self.feeder.STATE.read_text())
+        self.assertEqual([self.feeder.STATE.name], [p.name for p in self.feeder.STATE.parent.iterdir()
+                                                    if p.name.startswith(self.feeder.STATE.name)], "No temp file left")
+
     def test_a_failing_submission_is_retried_next_time_and_does_not_stop_the_others(self):
         calls = []
 

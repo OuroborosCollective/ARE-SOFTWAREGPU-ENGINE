@@ -22,6 +22,7 @@ MAX_BYTES = 64 * 1024 * 1024
 LIMIT = 20
 FAILED_JOBS = Path("/var/lib/unityarpg/.local/share/are-arpg/worldforge-blender/failed")
 MAX_QUEUE_FAILURES = 3  # first try plus two retries, then the model is quarantined
+MAX_PREPARE_FAILURES = 3  # same bound for a model whose Blender export or check keeps failing (review of PR #398)
 SUFFIXES = {".fbx", ".glb"}
 
 
@@ -132,12 +133,28 @@ def digest(path):
     return h.hexdigest()
 
 
+def save(state):
+    """Write the state to a temporary file beside it, then replace it atomically; a crash never truncates it."""
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=STATE.name + ".", suffix=".tmp", dir=STATE.parent)
+    try:
+        with os.fdopen(fd, "w") as handle:
+            handle.write(json.dumps(state, indent=1, sort_keys=True))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, STATE)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
 def run(limit=LIMIT):
     state = json.loads(STATE.read_text()) if STATE.is_file() else {"submitted": {}}
     done = state["submitted"]
     too_large = state.setdefault("too_large", {})
     quarantined = state.setdefault("quarantined", {})
     failures = state.setdefault("queue_failures", {})
+    prepare_failures = state.setdefault("prepare_failures", {})
     for content, entry in list(done.items()):
         if (FAILED_JOBS / entry["job"]).is_dir():  # the Blender queue rejected it: retry, or quarantine after the limit
             del done[content]
@@ -155,20 +172,27 @@ def run(limit=LIMIT):
             try:
                 glb, count = prepare(path, workdir)
                 refusal = f"TRIANGLES {count}" if count > MAX_TRIANGLES else review_limits(glb)
-                if refusal:
-                    too_large[content] = {"path": str(path), "triangles": count, "reason": refusal}
-                    report["skipped"].append({"path": str(path), "triangles": count, "reason": refusal})
-                    STATE.parent.mkdir(parents=True, exist_ok=True)
-                    STATE.write_text(json.dumps(state, indent=1, sort_keys=True))
-                    continue
+            except Exception as error:  # noqa: BLE001 - retried on later runs, quarantined after the bound
+                prepare_failures[content] = prepare_failures.get(content, 0) + 1
+                if prepare_failures[content] >= MAX_PREPARE_FAILURES:
+                    quarantined[content] = {"path": str(path), "reason": f"PREPARE {type(error).__name__}: {error}"}
+                report["failed"].append({"path": str(path), "error": f"{type(error).__name__}: {error}"})
+                save(state)
+                continue
+            if refusal:
+                too_large[content] = {"path": str(path), "triangles": count, "reason": refusal}
+                report["skipped"].append({"path": str(path), "triangles": count, "reason": refusal})
+                save(state)
+                continue
+            try:
                 key = submit(glb)  # the queue copies the file, so the temporary GLB may go afterwards
-            except Exception as error:  # noqa: BLE001 - a failed model is retried on the next run
+            except Exception as error:  # noqa: BLE001 - a busy queue is transient: retried on the next run
                 report["failed"].append({"path": str(path), "error": f"{type(error).__name__}: {error}"})
                 continue
         done[content] = {"path": str(path), "job": key}
+        prepare_failures.pop(content, None)
         report["submitted"].append(str(path))
-        STATE.parent.mkdir(parents=True, exist_ok=True)
-        STATE.write_text(json.dumps(state, indent=1, sort_keys=True))
+        save(state)
     return report
 
 
