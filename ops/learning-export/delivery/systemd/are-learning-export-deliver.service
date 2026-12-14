@@ -1,0 +1,23 @@
+[Unit]
+Description=Deliver staged ARE learning batches to Hugging Face (Google Drive as fallback), verified by readback
+ConditionPathExists=/var/lib/unityarpg/.local/state/are-softwaregpu/learning-v1.sqlite3
+After=are-learning-export-stage.service
+
+[Service]
+Type=oneshot
+User=unityarpg
+Group=unityarpg
+UMask=0077
+WorkingDirectory=/var/lib/unityarpg
+ExecStart=/opt/are-export-delivery/venv/bin/python -I /opt/are-export-delivery/deliver.py
+Environment=HOME=/var/lib/unityarpg
+Environment=HF_HUB_DISABLE_TELEMETRY=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ProtectSystem=strict
+ReadWritePaths=/var/lib/unityarpg/.local/state/are-softwaregpu /var/lib/unityarpg/.cache
+NoNewPrivileges=yes
+PrivateTmp=yes
+MemoryMax=512M
+CPUQuota=50%
+Nice=15
+TimeoutStartSec=15min
