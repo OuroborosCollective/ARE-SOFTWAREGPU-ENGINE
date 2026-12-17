@@ -196,5 +196,42 @@ class FeedGameModels(unittest.TestCase):
         self.feeder.run(limit=50)
         self.assertIn("rusted_revenant.fbx", self.submitted)
 
+    def test_a_too_large_model_is_fed_as_a_reduced_learning_copy(self):
+        # Owner 2026-12-17 (option 1): instead of skipping, the feeder reduces an oversized model below the review limits.
+        self.feeder.prepare = lambda path, workdir: (path, 31000 if path.name == "two.glb" else 5000)
+        shrunk = []
+        self.feeder.shrink = lambda glb, workdir, target: shrunk.append((glb.name, target)) or (glb, 20000)
+        report = self.feeder.run(limit=50)
+        self.assertIn("two.glb", self.submitted)
+        self.assertEqual([("two.glb", 20000)], shrunk)
+        state = json.loads(self.feeder.STATE.read_text())
+        entry = next(e for e in state["submitted"].values() if e["path"].endswith("two.glb"))
+        self.assertEqual(31000, entry["reduced_from"])
+        self.assertFalse(report["skipped"])
+
+    def test_a_copy_still_too_large_after_two_reductions_is_remembered(self):
+        self.feeder.prepare = lambda path, workdir: (path, 90000 if path.name == "two.glb" else 5000)
+        targets = []
+        self.feeder.shrink = lambda glb, workdir, target: targets.append(target) or (glb, 40000)
+        self.feeder.run(limit=50)
+        self.assertNotIn("two.glb", self.submitted)
+        self.assertEqual([20000, 12000], targets)
+        self.feeder.run(limit=50)
+        self.assertEqual([20000, 12000], targets, "a failed reduction is not tried again every day")
+
+    def test_rigged_models_are_never_reduced(self):
+        self.feeder.review_limits = lambda glb: "STATIC_GEOMETRY_REQUIRED" if glb.name == "one.fbx" else None
+        self.feeder.shrink = lambda glb, workdir, target: self.fail("a rigged model must not be reduced")
+        self.feeder.run(limit=50)
+        self.assertNotIn("one.fbx", self.submitted)
+
+    def test_models_skipped_before_the_reduction_existed_are_tried_once_more(self):
+        self.feeder.prepare = lambda path, workdir: (path, 31000 if path.name == "two.glb" else 5000)
+        content = self.feeder.digest(self.art / "A" / "two.glb")
+        self.feeder.STATE.write_text(json.dumps({"submitted": {}, "too_large": {content: {"path": "x/two.glb", "triangles": 31000, "reason": "TRIANGLES 31000"}}}))
+        self.feeder.shrink = lambda glb, workdir, target: (glb, 20000)
+        self.feeder.run(limit=50)
+        self.assertIn("two.glb", self.submitted)
+
 if __name__ == "__main__":
     unittest.main()
