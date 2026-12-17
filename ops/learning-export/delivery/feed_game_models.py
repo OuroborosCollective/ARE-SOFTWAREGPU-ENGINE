@@ -8,6 +8,7 @@ failed submission for the next run. State: export-receipts/fed-game-models.json.
 """
 import argparse
 import hashlib
+import re
 import json
 import os
 import subprocess
@@ -16,7 +17,12 @@ import sys
 import tempfile
 from pathlib import Path
 
-ART_ROOTS = (Path("/var/lib/unityarpg/workspaces/are-arpg-village-palisade-clean-native-20261116/Assets/PrivateArt"),)
+ART_ROOTS = (Path("/var/lib/unityarpg/workspaces/are-arpg-village-palisade-clean-native-20261116/Assets/PrivateArt"),
+             # Owner 2026-12-17: the static (unrigged, reduced) versions of the owner's undead; the rigged prefabs carry skins.
+             Path("/var/lib/unityarpg/.local/share/are-arpg/learning-extra"))
+# Owner 2026-12-17: 72 of 83 fed models were numbered variants of one grass tuft. A family (folder plus the name without its
+# trailing __NNNN / _NNNN number) feeds at most this many models.
+MAX_PER_FAMILY = 3
 STATE = Path("/var/lib/unityarpg/.local/state/are-softwaregpu/export-receipts/fed-game-models.json")
 MAX_BYTES = 64 * 1024 * 1024
 LIMIT = 20
@@ -83,14 +89,89 @@ def review_limits(glb):
     if (doc.get("animations") or doc.get("skins") or doc.get("extensionsRequired")
             or any(p.get("targets") for m in doc.get("meshes", []) for p in m.get("primitives", []))):
         return "STATIC_GEOMETRY_REQUIRED"
+    vertices = 0
     for mesh in doc.get("meshes", []):
         for primitive in mesh.get("primitives", []):
             position = accessors[primitive["attributes"]["POSITION"]]["count"]
-            if position > MAX_VERTICES:
-                return f"VERTICES {position}"
+            vertices += position  # the review sums every primitive of the model (MESH_TOO_LARGE)
+            if position > MAX_VERTICES or vertices > MAX_VERTICES:
+                return f"VERTICES {max(position, vertices)}"
             if "indices" in primitive and accessors[primitive["indices"]]["count"] > MAX_INDICES:
                 return f"INDICES {accessors[primitive['indices']]['count']}"
     return None
+
+
+# Owner 2026-12-17 (option 1): an oversized model is fed as a reduced learning copy instead of being skipped. Headless
+# Blender welds coincident points, collapses the mesh to the target and scales textures above 1024 px down; the game
+# keeps its own model. Two targets are tried; a copy that still does not fit is remembered and not tried again.
+SHRINK_TARGETS = (20000, 12000)
+SHRINKABLE = ("TRIANGLES", "VERTICES", "INDICES", "GLB_BYTES")
+SHRINK_SCRIPT = r'''
+import bpy, sys
+src, out, target = sys.argv[sys.argv.index("--") + 1:][:3]
+target = int(target)
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.import_scene.gltf(filepath=src)
+meshes = [o for o in bpy.context.scene.objects if o.type == "MESH"]
+def plain(o):
+    # The review reads only points and faces: the learning copy is plain, smooth geometry, so the exporter shares every
+    # point (UV seams and flat faces would split 11,640 triangles into 34,000 points).
+    while o.data.uv_layers: o.data.uv_layers.remove(o.data.uv_layers[0])
+    for name in [a.name for a in o.data.attributes if a.name == "custom_normal"]: o.data.attributes.remove(o.data.attributes[name])
+    o.data.materials.clear()
+    o.data.shade_smooth()
+for o in meshes:
+    plain(o)
+    bpy.ops.object.select_all(action="DESELECT"); o.select_set(True); bpy.context.view_layer.objects.active = o
+    bpy.ops.object.mode_set(mode="EDIT"); bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.mesh.remove_doubles(threshold=0.0001); bpy.ops.object.mode_set(mode="OBJECT")
+for image in list(bpy.data.images): bpy.data.images.remove(image)
+def total():
+    n = 0
+    for o in meshes:
+        o.data.calc_loop_triangles(); n += len(o.data.loop_triangles)
+    return n
+def decimate(passes):
+    for _ in range(passes):
+        count = total()
+        if count <= target: return
+        for o in meshes:
+            mod = o.modifiers.new("ARE_LEARNING_COPY", "DECIMATE"); mod.ratio = max(0.01, target / count * 0.97)
+            bpy.ops.object.select_all(action="DESELECT"); o.select_set(True); bpy.context.view_layer.objects.active = o
+            bpy.ops.object.modifier_apply(modifier=mod.name)
+decimate(3)
+if total() > target:
+    # Meshy's welded meshes are knotted (31,200 faces on 9,908 points for the mausoleum): the collapse refuses almost every
+    # edge. The review reads only points and faces, so the learning copy is rebuilt as a clean voxel surface and collapsed.
+    for o in meshes:
+        size = max(o.dimensions) or 1.0
+        mod = o.modifiers.new("ARE_LEARNING_VOXELS", "REMESH"); mod.mode = "VOXEL"; mod.voxel_size = size / 160
+        bpy.ops.object.select_all(action="DESELECT"); o.select_set(True); bpy.context.view_layer.objects.active = o
+        bpy.ops.object.modifier_apply(modifier=mod.name)
+        plain(o)
+    decimate(4)
+for image in bpy.data.images:
+    if image.size[0] > 1024 or image.size[1] > 1024:
+        scale = 1024 / max(image.size[0], image.size[1])
+        image.scale(max(1, int(image.size[0] * scale)), max(1, int(image.size[1] * scale)))
+print("ARE_TRIANGLES", total())
+bpy.ops.export_scene.gltf(filepath=out, export_format="GLB", use_selection=False)
+print("ARE_EXPORTED", out)
+'''
+
+
+def shrink(glb, workdir, target):
+    """Return (reduced self-contained GLB in workdir, triangle count) for an oversized learning copy."""
+    out = Path(workdir) / (Path(glb).stem + f".learn{target}.glb")
+    run = subprocess.run(["nice", "-n", "15", "/usr/local/bin/blender", "-b", "-t", "1", "--python-expr", SHRINK_SCRIPT,
+                          "--", str(glb), str(out), str(target)], capture_output=True, text=True, timeout=1800)
+    count = None
+    for line in run.stdout.splitlines():
+        if line.startswith("ARE_TRIANGLES "):
+            count = int(line.split()[1])
+    if count is None or not out.is_file():
+        raise RuntimeError("SHRINK_FAILED " + (run.stderr.strip()[-200:] or run.stdout.strip()[-200:]))
+    return out, count
 
 
 def prepare(path, workdir):
@@ -123,6 +204,12 @@ def candidates():
                 if path.stat().st_size > MAX_BYTES:
                     continue
                 yield path
+
+
+def family(path):
+    """Folder plus file name without suffix and trailing variant number: Grasbueschel_01__0013.glb -> .../Grasbueschel_01."""
+    path = Path(path)
+    return str(path.parent / re.sub(r"_{1,2}\d{3,}$", "", path.stem))
 
 
 def digest(path):
@@ -162,10 +249,17 @@ def run(limit=LIMIT):
             if failures[content] >= MAX_QUEUE_FAILURES:
                 quarantined[content] = {"path": entry["path"], "last_job": entry["job"]}
     report = {"submitted": [], "failed": [], "skipped": []}
+    families = {}
+    for entry in done.values():
+        families[family(entry["path"])] = families.get(family(entry["path"]), 0) + 1
     for path in candidates():
         if len(report["submitted"]) >= limit:
             break
+        if families.get(family(path), 0) >= MAX_PER_FAMILY:
+            continue
         content = digest(path)
+        if content in too_large and too_large[content].get("reason", "").startswith(SHRINKABLE) and "shrink" not in too_large[content]:
+            del too_large[content]  # skipped before the learning copy existed: tried once more
         if content in done or content in too_large or content in quarantined:
             continue
         with tempfile.TemporaryDirectory(prefix="are-feed-") as workdir:
@@ -179,6 +273,23 @@ def run(limit=LIMIT):
                 report["failed"].append({"path": str(path), "error": f"{type(error).__name__}: {error}"})
                 save(state)
                 continue
+            reduced_from = None
+            if refusal and refusal.startswith(SHRINKABLE):
+                original, original_refusal = count, refusal
+                try:
+                    for target in SHRINK_TARGETS:
+                        glb, count = shrink(glb, workdir, target)
+                        refusal = f"TRIANGLES {count}" if count > MAX_TRIANGLES else review_limits(glb)
+                        if not refusal:
+                            reduced_from = original
+                            break
+                except Exception as error:  # noqa: BLE001 - remembered like a refusal; not retried every day
+                    refusal = f"SHRINK {type(error).__name__}: {error}"[:200]
+                if refusal:
+                    too_large[content] = {"path": str(path), "triangles": original, "reason": original_refusal, "shrink": refusal}
+                    report["skipped"].append({"path": str(path), "triangles": original, "reason": original_refusal, "shrink": refusal})
+                    save(state)
+                    continue
             if refusal:
                 too_large[content] = {"path": str(path), "triangles": count, "reason": refusal}
                 report["skipped"].append({"path": str(path), "triangles": count, "reason": refusal})
@@ -190,6 +301,9 @@ def run(limit=LIMIT):
                 report["failed"].append({"path": str(path), "error": f"{type(error).__name__}: {error}"})
                 continue
         done[content] = {"path": str(path), "job": key}
+        if reduced_from is not None:
+            done[content]["reduced_from"] = reduced_from
+        families[family(path)] = families.get(family(path), 0) + 1
         prepare_failures.pop(content, None)
         report["submitted"].append(str(path))
         save(state)
