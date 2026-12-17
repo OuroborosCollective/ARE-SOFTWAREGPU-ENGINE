@@ -8,6 +8,7 @@ failed submission for the next run. State: export-receipts/fed-game-models.json.
 """
 import argparse
 import hashlib
+import re
 import json
 import os
 import subprocess
@@ -16,7 +17,12 @@ import sys
 import tempfile
 from pathlib import Path
 
-ART_ROOTS = (Path("/var/lib/unityarpg/workspaces/are-arpg-village-palisade-clean-native-20261116/Assets/PrivateArt"),)
+ART_ROOTS = (Path("/var/lib/unityarpg/workspaces/are-arpg-village-palisade-clean-native-20261116/Assets/PrivateArt"),
+             # Owner 2026-12-17: the static (unrigged, reduced) versions of the owner's undead; the rigged prefabs carry skins.
+             Path("/var/lib/unityarpg/.local/share/are-arpg/learning-extra"))
+# Owner 2026-12-17: 72 of 83 fed models were numbered variants of one grass tuft. A family (folder plus the name without its
+# trailing __NNNN / _NNNN number) feeds at most this many models.
+MAX_PER_FAMILY = 3
 STATE = Path("/var/lib/unityarpg/.local/state/are-softwaregpu/export-receipts/fed-game-models.json")
 MAX_BYTES = 64 * 1024 * 1024
 LIMIT = 20
@@ -125,6 +131,12 @@ def candidates():
                 yield path
 
 
+def family(path):
+    """Folder plus file name without suffix and trailing variant number: Grasbueschel_01__0013.glb -> .../Grasbueschel_01."""
+    path = Path(path)
+    return str(path.parent / re.sub(r"_{1,2}\d{3,}$", "", path.stem))
+
+
 def digest(path):
     h = hashlib.sha256()
     with path.open("rb") as handle:
@@ -162,9 +174,14 @@ def run(limit=LIMIT):
             if failures[content] >= MAX_QUEUE_FAILURES:
                 quarantined[content] = {"path": entry["path"], "last_job": entry["job"]}
     report = {"submitted": [], "failed": [], "skipped": []}
+    families = {}
+    for entry in done.values():
+        families[family(entry["path"])] = families.get(family(entry["path"]), 0) + 1
     for path in candidates():
         if len(report["submitted"]) >= limit:
             break
+        if families.get(family(path), 0) >= MAX_PER_FAMILY:
+            continue
         content = digest(path)
         if content in done or content in too_large or content in quarantined:
             continue
@@ -190,6 +207,7 @@ def run(limit=LIMIT):
                 report["failed"].append({"path": str(path), "error": f"{type(error).__name__}: {error}"})
                 continue
         done[content] = {"path": str(path), "job": key}
+        families[family(path)] = families.get(family(path), 0) + 1
         prepare_failures.pop(content, None)
         report["submitted"].append(str(path))
         save(state)

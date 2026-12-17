@@ -174,5 +174,27 @@ class FeedGameModels(unittest.TestCase):
         self.assertEqual(["one.fbx"], [Path(p).name for p in report["submitted"]], "The failed model comes back")
 
 
+    def test_numbered_variants_of_one_model_feed_at_most_three(self):
+        # 2026-12-17: 72 of 83 fed models were variants of one grass tuft (Grasbueschel_01__0013 ...): the engine learned
+        # the same tuft again and again. A family is a folder plus the name without its __NNNN / _NNNN number.
+        for n in range(8):
+            path = self.art / "D" / f"Grasbueschel_01__{n:04d}.glb"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"tuft" * (n + 3))
+        self.feeder.run(limit=50)
+        tufts = [name for name in self.submitted if name.startswith("Grasbueschel_01")]
+        self.assertEqual(3, len(tufts), "three variants of a family, not eight")
+        self.assertEqual(5 + 3, len(self.submitted), "every other model still goes")
+        self.feeder.run(limit=50)
+        self.assertEqual(8, len(self.submitted), "the cap holds on later runs too")
+
+    def test_extra_roots_feed_the_static_versions_of_rigged_figures(self):
+        extra = self.tmp / "learning-extra"
+        (extra / "Untote").mkdir(parents=True)
+        (extra / "Untote" / "rusted_revenant.fbx").write_bytes(b"static revenant")
+        self.feeder.ART_ROOTS = (self.art, extra)
+        self.feeder.run(limit=50)
+        self.assertIn("rusted_revenant.fbx", self.submitted)
+
 if __name__ == "__main__":
     unittest.main()
