@@ -138,14 +138,6 @@
       "status": "registered"
     },
     {
-      "id": "code-ontology-structural",
-      "introduced": "2026-11-19",
-      "title": "Code Ontology: Suche, Impact und Diff",
-      "module": "software_gpu/tests/test_code_ontology_ci.py",
-      "surface": "test",
-      "status": "registered"
-    },
-    {
       "id": "visual-asset-uv",
       "introduced": "2026-11-19",
       "title": "Visual Asset Lab: UV and material evidence",
