@@ -25,7 +25,7 @@ struct Prepared {
     std::array<SurfaceV3,3> normal_over_w{},world_over_w{};
     SurfaceV3 tangent{},bitangent{};
 };
-struct Wave { std::uint64_t executed=0, samples=0; double milliseconds=0;
+struct Wave { std::uint64_t executed=0, samples=0, shaded_samples=0, texture_sample_calls=0; double milliseconds=0;
     std::vector<std::uint64_t> worker_jobs; };
 enum class Admission { legacy, model_probe };
 inline std::size_t validate(Config c,std::size_t triangles,unsigned workers,
@@ -116,7 +116,8 @@ class Pipeline {
                 for(int k=0;k<4;++k){sample_color_[(p*4+s)*4+k]=k==3?255:0;
                     if(surface_mode_)sample_linear_[(p*4+s)*4+k]=k==3?1.0f:0.0f;}}}
     }
-    SurfaceV3 shade_surface(const Prepared& t,float l0,float l1,float l2)const {
+    SurfaceV3 shade_surface(const Prepared& t,float l0,float l1,float l2,
+                            std::uint64_t& texture_sample_calls)const {
         if(!materials_||!textures_||t.material>=materials_->size())throw std::runtime_error("MODEL_SURFACE_MATERIAL");
         const float lambda[3]={l0,l1,l2};double q=0,uvnum[2]={0,0};SurfaceV3 normal{},world{};
         for(int i=0;i<3;++i){q+=lambda[i]*t.reciprocal_w[i];
@@ -136,10 +137,12 @@ class Pipeline {
         for(int k=0;k<2;++k){duvdx[k]=float((du_num_x[k]*q-uvnum[k]*dqx)/(q*q));
             duvdy[k]=float((du_num_y[k]*q-uvnum[k]*dqy)/(q*q));}
         if(!std::isfinite(uv[0])||!std::isfinite(uv[1]))throw std::runtime_error("MODEL_SURFACE_UV");
-        return surface_pbr((*materials_)[t.material],*textures_,uv,normal,t.tangent,t.bitangent,world,duvdx,duvdy,lighting_);
+        return surface_pbr((*materials_)[t.material],*textures_,uv,normal,t.tangent,t.bitangent,world,duvdx,duvdy,
+                           lighting_,texture_sample_calls);
     }
     std::uint64_t raster_samples(const Rect& r,const Prepared& t,
-            int x0,int x1,int y0,int y1,float inv) {
+            int x0,int x1,int y0,int y1,float inv,
+            std::uint64_t& shaded_samples,std::uint64_t& texture_sample_calls) {
         (void)r;std::uint64_t samples=0;
         const auto& a=t.v[0];const auto& b=t.v[1];const auto& d=t.v[2];
             for(int y=y0;y<=y1;++y)for(int x=x0;x<=x1;++x)for(int s=0;s<4;++s) {
@@ -150,14 +153,15 @@ class Pipeline {
                 const float z=((e0*inv)*a.z+(e1*inv)*b.z)+(e2*inv)*d.z;
                 const auto index=(std::size_t(y)*c_.width+x)*4+s;
                 if(z<sample_depth_[index]){sample_depth_[index]=z;++samples;
-                    if(t.surface){const auto color=shade_surface(t,e0*inv,e1*inv,e2*inv);
+                    if(t.surface){++shaded_samples;const auto color=shade_surface(t,e0*inv,e1*inv,e2*inv,texture_sample_calls);
                         for(int k=0;k<3;++k)sample_linear_[index*4+k]=color[k];
                         sample_linear_[index*4+3]=1.0f;}
                     else for(int k=0;k<4;++k)sample_color_[index*4+k]=t.rgba[k];}
             }
         return samples;
     }
-    std::uint64_t raster(std::size_t tile) {
+    std::uint64_t raster(std::size_t tile,std::uint64_t& shaded_samples,
+                         std::uint64_t& texture_sample_calls) {
         const auto r=rect(tile);std::uint64_t samples=0;clear_samples(r);
         for(const auto& t:prepared_) {
             if(t.area<=1e-9f)continue;
@@ -167,7 +171,7 @@ class Pipeline {
             const auto y0=std::max<int>(int(r.y0),int(std::floor(std::min({a.y,b.y,d.y}))));
             const auto y1=std::min<int>(int(r.y1)-1,int(std::ceil(std::max({a.y,b.y,d.y}))));
             const float inv=float(1.0/double(t.area));
-            samples+=raster_samples(r,t,x0,x1,y0,y1,inv);
+            samples+=raster_samples(r,t,x0,x1,y0,y1,inv,shaded_samples,texture_sample_calls);
         }
         return samples;
     }
@@ -209,6 +213,7 @@ class Pipeline {
     void wave(unsigned kind,std::size_t count,std::size_t offset) {
         Wave receipt;receipt.worker_jobs.resize(workers_);
         std::vector<std::uint64_t> samples(workers_);
+        std::vector<std::uint64_t> shaded_samples(workers_),texture_sample_calls(workers_);
         std::atomic<std::size_t> cursor{0};std::exception_ptr error;std::mutex error_mutex;
         for(std::size_t i=0;i<count;++i)states_[offset+i]=State::ready;
         const auto begin=std::chrono::steady_clock::now();
@@ -222,7 +227,7 @@ class Pipeline {
                         const auto operation_begin=std::chrono::steady_clock::now();
                         switch(static_cast<Kind>(kind)) {
                             case Kind::render:render(i);break;
-                            case Kind::raster:samples[worker]+=raster(i);break;
+                            case Kind::raster:samples[worker]+=raster(i,shaded_samples[worker],texture_sample_calls[worker]);break;
                             case Kind::msaa:msaa(i);break;
                             case Kind::aa:aa(i);break;
                         }
@@ -238,7 +243,8 @@ class Pipeline {
         catch(...){for(auto& t:pool)t.join();throw;}
         work(0);for(auto& t:pool)t.join();if(error)std::rethrow_exception(error);
         receipt.milliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
-        for(unsigned w=0;w<workers_;++w){receipt.executed+=receipt.worker_jobs[w];receipt.samples+=samples[w];}
+        for(unsigned w=0;w<workers_;++w){receipt.executed+=receipt.worker_jobs[w];receipt.samples+=samples[w];
+            receipt.shaded_samples+=shaded_samples[w];receipt.texture_sample_calls+=texture_sample_calls[w];}
         if(receipt.executed!=count)throw std::runtime_error("ROOM_INCOMPLETE_WAVE");
         waves_[kind]=std::move(receipt);
     }

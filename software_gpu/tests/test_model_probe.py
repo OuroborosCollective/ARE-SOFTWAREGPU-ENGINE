@@ -84,9 +84,14 @@ class TestModelProbe(unittest.TestCase):
         self.assertTrue(four['receipt']['full_buffer_parity'])
         self.assertFalse(self.build['python_in_runtime'])
         receipt=four['receipt']
+        self.assertEqual(receipt['candidate_frame_hashes'][0]['rgba_sha256'],receipt['frame_sha256'][0])
+        self.assertEqual(receipt['baseline_frame_hashes'][0]['depth_sha256'],receipt['candidate_frame_hashes'][0]['depth_sha256'])
         self.assertEqual(len(receipt['baseline_frame_timings']),4)
         self.assertEqual(len(receipt['candidate_frame_timings']),4)
         for frame in receipt['candidate_frame_timings']:
+            self.assertGreater(frame['sample_writes'],0)
+            self.assertLessEqual(frame['shaded_samples'],frame['sample_writes'])
+            self.assertEqual(frame['texture_sample_calls'],0)
             self.assertEqual(frame['frame_total_ms'],receipt['candidate_total_ms'][frame['frame']])
             for field in ('animated_pose_ms','static_pose_ms','triangle_prepare_ms','handoff_ms',
                           'render_setup_ms','rasterization_ms','msaa_ms','aa_ms','scheduler_binning_ms'):
@@ -134,6 +139,8 @@ class TestModelProbe(unittest.TestCase):
         self.assertEqual((receipt['textures'],receipt['materials']),(3,1))
         self.assertEqual(receipt['color_pipeline'],'linear-msaa>exposure>reinhard>srgb>fxaa-srgb')
         self.assertTrue(receipt['full_buffer_parity'])
+        self.assertGreater(receipt['candidate_frame_timings'][0]['shaded_samples'],0)
+        self.assertGreater(receipt['candidate_frame_timings'][0]['texture_sample_calls'],0)
 
     def test_studio_lighting_changes_real_shading_but_preserves_depth_and_replay(self):
         asset=self.asset(profile='pbr',surface=True,static=True)
@@ -313,6 +320,13 @@ auto n=normal_vector(blended,V3{.3,.8,.4});std::cout<<std::setprecision(17)<<n[0
                             ('construction_fit_and_serial_reference_ms',-1),('candidate_frame_timings',[])]:
             bad = dict(good,**{field:value}); encoded = json.dumps(bad).encode()
             changed = raw[:8]+struct.pack('<4I',w,h,n,len(encoded))+encoded+raw[24+nj:]
+            with self.subTest(field=field),self.assertRaises(ValueError):decode_output(changed,4,1,'combined')
+        for field,mutate in (
+                ('missing_depth_hash',lambda bad:bad['candidate_frame_hashes'][0].pop('depth_sha256')),
+                ('depth_hash_mismatch',lambda bad:bad['candidate_frame_hashes'][0].update(depth_sha256='f'*64)),
+                ('missing_texture_counter',lambda bad:bad['candidate_frame_timings'][0].pop('texture_sample_calls'))):
+            bad=json.loads(json.dumps(good));mutate(bad);encoded=json.dumps(bad).encode()
+            changed=raw[:8]+struct.pack('<4I',w,h,n,len(encoded))+encoded+raw[24+nj:]
             with self.subTest(field=field),self.assertRaises(ValueError):decode_output(changed,4,1,'combined')
 
     def test_native_rejects_invalid_graph_indices_weights_and_key_times(self):

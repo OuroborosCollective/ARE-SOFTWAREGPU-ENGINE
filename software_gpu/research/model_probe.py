@@ -526,6 +526,14 @@ def decode_output(raw, workers, repeats, policy, mode='render', render_profile='
             require(frame['clipped_input_triangles']+frame['culled_input_triangles']<=receipt['triangles'] and
                     (receipt['projection']=='perspective' or frame['projected_triangles']==receipt['triangles']),
                     'MODEL_OUTPUT_PROJECTION')
+            max_samples=4*w*h*max(receipt['triangles'],frame['projected_triangles'])
+            _uint(frame.get('sample_writes'),max_samples)
+            _uint(frame.get('shaded_samples'),max_samples)
+            _uint(frame.get('texture_sample_calls'),5*max_samples)
+            require(frame['shaded_samples']<=frame['sample_writes'] and
+                    frame['texture_sample_calls']<=5*frame['shaded_samples'], 'MODEL_OUTPUT_COUNTERS')
+            if timing_prefix=='candidate_':
+                require(writes[index]==frame['sample_writes'], 'MODEL_OUTPUT_WRITES')
             require(writes[index] <= 4*w*h*max(receipt['triangles'],frame['projected_triangles']),
                     'MODEL_OUTPUT_WRITES')
             work_fields=('render_setup_worker_work_ms','rasterization_worker_work_ms',
@@ -536,15 +544,34 @@ def decode_output(raw, workers, repeats, policy, mode='render', render_profile='
                     'MODEL_OUTPUT_TIMING')
     for base,candidate in zip(receipt['baseline_frame_timings'],receipt['candidate_frame_timings']):
         require(all(base[k]==candidate[k] for k in
-                    ('projected_triangles','clipped_input_triangles','culled_input_triangles')),
+                    ('projected_triangles','clipped_input_triangles','culled_input_triangles',
+                     'sample_writes','shaded_samples','texture_sample_calls')),
                 'MODEL_OUTPUT_PROJECTION_PARITY')
+    baseline_hashes=receipt.get('baseline_frame_hashes');candidate_hashes=receipt.get('candidate_frame_hashes')
+    require(isinstance(baseline_hashes,list) and isinstance(candidate_hashes,list)
+            and len(baseline_hashes)==len(candidate_hashes)==repeats, 'MODEL_OUTPUT_HASHES')
+    for index,(base,candidate) in enumerate(zip(baseline_hashes,candidate_hashes)):
+        require(isinstance(base,dict) and isinstance(candidate,dict)
+                and base.get('frame')==candidate.get('frame')==index
+                and base.get('full_buffer_parity') is True and candidate.get('full_buffer_parity') is True
+                and all(_is_sha256(base.get(key)) and _is_sha256(candidate.get(key))
+                        for key in ('rgba_sha256','resolved_sha256','depth_sha256'))
+                and all(base[key]==candidate[key] for key in ('rgba_sha256','resolved_sha256','depth_sha256')),
+                'MODEL_OUTPUT_HASH_PARITY')
     require(isinstance(receipt.get('stage_timing_semantics'),str)
             and 'must not be summed' in receipt['stage_timing_semantics'], 'MODEL_OUTPUT_TIMING')
     frames = np.frombuffer(raw, dtype='u1', count=w*h*nf*4, offset=start).reshape(nf, h, w, 4)
     resolved = np.frombuffer(raw, dtype='u1', count=w*h*4, offset=start+w*h*nf*4).reshape(h, w, 4)
     depth = np.frombuffer(raw, dtype='<f4', count=w*h, offset=start+w*h*(nf*4+4)).reshape(h, w)
     require(np.isfinite(depth).all(), 'MODEL_OUTPUT_DEPTH')
-    receipt.update(response_sha256=hashlib.sha256(raw).hexdigest(), frame_sha256=[hashlib.sha256(f.tobytes()).hexdigest() for f in frames])
+    frame_sha256=[hashlib.sha256(f.tobytes()).hexdigest() for f in frames]
+    resolved_sha256=hashlib.sha256(resolved.tobytes()).hexdigest()
+    depth_sha256=hashlib.sha256(depth.tobytes()).hexdigest()
+    require(all(frame_sha256[i]==candidate_hashes[i]['rgba_sha256'] for i in range(repeats))
+            and resolved_sha256==candidate_hashes[-1]['resolved_sha256']
+            and depth_sha256==candidate_hashes[-1]['depth_sha256'], 'MODEL_OUTPUT_HASH_MISMATCH')
+    receipt.update(response_sha256=hashlib.sha256(raw).hexdigest(), frame_sha256=frame_sha256,
+                   resolved_sha256=resolved_sha256, depth_sha256=depth_sha256)
     return dict(receipt=receipt, frames=frames, resolved=resolved, depth=depth)
 
 
@@ -727,4 +754,3 @@ def decode_ab_output(raw, policies, *, workers, repeats, seed,
         final_depth_sha256=depth_sha256,
     )
     return dict(receipt=receipt, frames=frames, resolved=resolved, depth=depth)
-
