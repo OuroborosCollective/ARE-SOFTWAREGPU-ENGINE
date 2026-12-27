@@ -131,6 +131,8 @@ class TestModelReceipts(unittest.TestCase):
     def test_missing_workload_and_fabricated_seed_are_rejected_after_resealing(self):
         workload = copy.deepcopy(self.make_receipt())
         del workload["workload"]["materials"]
+        material = workload["provenance"]["pipeline_material"]
+        workload["provenance"]["pipeline_sha256"] = sha256_bytes(canonical_bytes(material))
         self.reseal(workload)
         with self.assertRaisesRegex(ValueError, "MODEL_RECEIPT_WORKLOAD_INVALID:materials"):
             validate_animated_model_receipt(workload)
