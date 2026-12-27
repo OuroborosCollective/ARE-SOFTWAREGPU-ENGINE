@@ -13,7 +13,9 @@ struct FrameTiming {
     double render_setup_ms=0,rasterization_ms=0,msaa_ms=0,aa_ms=0,scheduler_binning_ms=0,total_ms=0;
     double render_setup_work_ms=0,rasterization_work_ms=0,msaa_work_ms=0,aa_work_ms=0;
     std::uint64_t clipped_input_triangles=0,culled_input_triangles=0;std::size_t projected_triangles=0;
+    std::uint64_t sample_writes=0,shaded_samples=0,texture_sample_calls=0;
 };
+struct FrameHashes {std::string rgba_sha,resolved_sha,depth_sha;};
 struct Timing{std::vector<double> total,geometry,render,cpu;std::vector<FrameTiming> frames;};
 
 inline std::uint64_t splitmix64(std::uint64_t& x){
@@ -157,7 +159,9 @@ int main(int argc,char**argv){try{
                <<",\"msaa_worker_work_ms\":"<<f.msaa_work_ms<<",\"aa_worker_work_ms\":"<<f.aa_work_ms
                <<",\"scheduler_binning_ms\":"<<f.scheduler_binning_ms<<",\"frame_total_ms\":"<<f.total_ms
                <<",\"projected_triangles\":"<<f.projected_triangles<<",\"clipped_input_triangles\":"<<f.clipped_input_triangles
-               <<",\"culled_input_triangles\":"<<f.culled_input_triangles<<"}";
+               <<",\"culled_input_triangles\":"<<f.culled_input_triangles
+               <<",\"sample_writes\":"<<f.sample_writes<<",\"shaded_samples\":"<<f.shaded_samples
+               <<",\"texture_sample_calls\":"<<f.texture_sample_calls<<"}";
         }out<<']';
     };
 
@@ -206,6 +210,9 @@ int main(int argc,char**argv){try{
             detail.handoff_ms=elapsed(handoff);renderer.execute();detail.total_ms=elapsed(t);
             detail.render_setup_ms=renderer.waves()[0].milliseconds;
             detail.rasterization_ms=renderer.waves()[1].milliseconds;
+            detail.sample_writes=renderer.waves()[1].samples;
+            detail.shaded_samples=renderer.waves()[1].shaded_samples;
+            detail.texture_sample_calls=renderer.waves()[1].texture_sample_calls;
             detail.msaa_ms=renderer.waves()[2].milliseconds;detail.aa_ms=renderer.waves()[3].milliseconds;
             const auto work=renderer.stage_work_ms();detail.render_setup_work_ms=work[0];detail.rasterization_work_ms=work[1];
             detail.msaa_work_ms=work[2];detail.aa_work_ms=work[3];
@@ -305,6 +312,11 @@ int main(int argc,char**argv){try{
     for(int w=0;w<3;++w){baseline->execute();candidate->execute();are::rooms::wire::same(*baseline,*candidate);
         need(baseline->rgba()==ref_rgba&&baseline->resolved()==ref_resolved&&std::memcmp(baseline->depth().data(),ref_depth.data(),ref_depth.size()*4)==0,"MODEL_SERIAL_REFERENCE");}
     Timing b,c;std::vector<std::vector<std::uint8_t>> frames;std::vector<std::uint64_t> writes;
+    std::vector<FrameHashes> baseline_hashes,candidate_hashes;
+    auto hash_frame=[](const auto& renderer){return FrameHashes{
+        sha256_hex(renderer.rgba().data(),renderer.rgba().size()),
+        sha256_hex(renderer.resolved().data(),renderer.resolved().size()),
+        sha256_hex(reinterpret_cast<const std::uint8_t*>(renderer.depth().data()),renderer.depth().size()*sizeof(float))};};
     auto run=[&](auto& renderer,Timing& timing,double time,bool bio_scheduler){
         const auto cpu=std::clock();const auto t=Clock::now();FrameProfile profile;FrameTiming detail;
         scene.frame(time,&profile);detail.animated_pose_ms=profile.animated_pose_ms;
@@ -316,6 +328,9 @@ int main(int argc,char**argv){try{
         detail.handoff_ms=elapsed(handoff);renderer.execute();detail.total_ms=elapsed(t);
         detail.render_setup_ms=renderer.waves()[0].milliseconds;
         detail.rasterization_ms=renderer.waves()[1].milliseconds;
+        detail.sample_writes=renderer.waves()[1].samples;
+        detail.shaded_samples=renderer.waves()[1].shaded_samples;
+        detail.texture_sample_calls=renderer.waves()[1].texture_sample_calls;
         detail.msaa_ms=renderer.waves()[2].milliseconds;detail.aa_ms=renderer.waves()[3].milliseconds;
         const auto work=renderer.stage_work_ms();detail.render_setup_work_ms=work[0];detail.rasterization_work_ms=work[1];
         detail.msaa_work_ms=work[2];detail.aa_work_ms=work[3];
@@ -327,7 +342,11 @@ int main(int argc,char**argv){try{
     for(unsigned i=0;i<repeats;++i){const auto time=scene.times[i%scene.times.size()];
         if(i%2==0){run(*baseline,b,time,false);run(*candidate,c,time,true);}
         else{run(*candidate,c,time,true);run(*baseline,b,time,false);}
-        are::rooms::wire::same(*baseline,*candidate);frames.push_back(candidate->rgba());writes.push_back(candidate->waves()[1].samples);
+        are::rooms::wire::same(*baseline,*candidate);
+        const auto bh=hash_frame(*baseline),ch=hash_frame(*candidate);
+        need(bh.rgba_sha==ch.rgba_sha&&bh.resolved_sha==ch.resolved_sha&&bh.depth_sha==ch.depth_sha,"MODEL_HASH_PARITY");
+        baseline_hashes.push_back(bh);candidate_hashes.push_back(ch);
+        frames.push_back(candidate->rgba());writes.push_back(candidate->waves()[1].samples);
     }
     std::ostringstream out;out<<std::setprecision(17)<<"{\"protocol\":\""<<(scene.pbr?"are.model-probe.receipt.v2":"are.model-probe.receipt.v1")
         <<"\",\"render_profile\":\""<<(scene.pbr?"pbr":"diagnostic")
@@ -338,7 +357,13 @@ int main(int argc,char**argv){try{
        <<",\"stage_timing_clock\":\"steady_clock\",\"stage_timing_semantics\":\"per-frame wall intervals; scheduler stage durations include scheduling and synchronization; bio frontier rasterization_ms, msaa_ms, and aa_ms report the same overlapping shared frontier interval and must not be summed\"";
     append_timing_arrays(out,"baseline_",b);append_timing_arrays(out,"candidate_",c);
     append_detailed_frames(out,"baseline_frame_timings",b);append_detailed_frames(out,"candidate_frame_timings",c);
-    out<<",\"sample_writes\":[";for(unsigned i=0;i<writes.size();++i){if(i)out<<',';out<<writes[i];}out<<"]}";
+    out<<",\"sample_writes\":[";for(unsigned i=0;i<writes.size();++i){if(i)out<<',';out<<writes[i];}out<<']';
+    auto emit_hashes=[&](const char*name,const std::vector<FrameHashes>& hashes){out<<",\""<<name<<"\":[";
+        for(std::size_t i=0;i<hashes.size();++i){if(i)out<<',';const auto& h=hashes[i];
+            out<<"{\"frame\":"<<i<<",\"rgba_sha256\":\""<<h.rgba_sha
+               <<"\",\"resolved_sha256\":\""<<h.resolved_sha<<"\",\"depth_sha256\":\""<<h.depth_sha
+               <<"\",\"full_buffer_parity\":true}";}out<<']';};
+    emit_hashes("baseline_frame_hashes",baseline_hashes);emit_hashes("candidate_frame_hashes",candidate_hashes);out<<"}";
     const auto json=out.str();std::cout.write("AREMOUT1",8);are::rooms::wire::write32(scene.config.width);are::rooms::wire::write32(scene.config.height);are::rooms::wire::write32(unsigned(frames.size()));
     are::rooms::wire::write32(unsigned(json.size()));std::cout.write(json.data(),json.size());for(const auto& f:frames)std::cout.write(reinterpret_cast<const char*>(f.data()),f.size());
     std::cout.write(reinterpret_cast<const char*>(candidate->resolved().data()),candidate->resolved().size());for(auto z:candidate->depth())are::rooms::wire::write32(are::bits(z));

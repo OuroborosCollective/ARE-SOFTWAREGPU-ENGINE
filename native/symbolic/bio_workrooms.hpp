@@ -150,6 +150,7 @@ class BioPipeline {
     std::vector<std::size_t> offsets_,cursor_;
     std::vector<std::uint32_t> ids_;
     double binning_ms_=0;
+    std::array<std::uint64_t,8> shaded_samples_{},texture_sample_calls_{};
     using Counts=std::array<std::uint64_t,4>;
 #ifdef ARE_BIO_PAD_WORKER_STATS
     struct alignas(64) WorkerStats {
@@ -163,7 +164,7 @@ class BioPipeline {
     const Counts& jobs(unsigned w)const{return worker_stats_[w].jobs;}
     std::uint64_t& samples(unsigned w) {return worker_stats_[w].samples;}
     const std::uint64_t& samples(unsigned w)const{return worker_stats_[w].samples;}
-    void clear_worker_stats() {worker_stats_={};}
+    void clear_worker_stats() {worker_stats_={};shaded_samples_={};texture_sample_calls_={};}
 #else
     std::array<Counts,8> jobs_{};
     std::array<std::uint64_t,8> samples_{};
@@ -171,7 +172,7 @@ class BioPipeline {
     const Counts& jobs(unsigned w)const{return jobs_[w];}
     std::uint64_t& samples(unsigned w){return samples_[w];}
     const std::uint64_t& samples(unsigned w)const{return samples_[w];}
-    void clear_worker_stats(){jobs_={};samples_={};}
+    void clear_worker_stats(){jobs_={};samples_={};shaded_samples_={};texture_sample_calls_={};}
 #endif
     template<class F> void neighbors(std::size_t tile,F f)const {
         const auto x=int(tile%base_.tiles_x_),y=int(tile/base_.tiles_x_);
@@ -218,13 +219,14 @@ class BioPipeline {
                 }
         }
     }
-    std::uint64_t raster_local(std::size_t tile) {
+    std::uint64_t raster_local(std::size_t tile,unsigned worker) {
         const auto r=base_.rect(tile);std::uint64_t samples=0;base_.clear_samples(r);
         for(auto j=offsets_[tile];j<offsets_[tile+1];++j) {
             const auto id=ids_[j];const auto& t=base_.prepared_[id];const auto& v=bounds_[id];
             const auto x0=std::max<int>(int(r.x0),v.x0),x1=std::min<int>(int(r.x1)-1,v.x1);
             const auto y0=std::max<int>(int(r.y0),v.y0),y1=std::min<int>(int(r.y1)-1,v.y1);
-            samples+=base_.raster_samples(r,t,x0,x1,y0,y1,v.inv);
+            samples+=base_.raster_samples(r,t,x0,x1,y0,y1,v.inv,
+                shaded_samples_[worker],texture_sample_calls_[worker]);
         }
         return samples;
     }
@@ -239,7 +241,8 @@ class BioPipeline {
         const auto operation_begin=std::chrono::steady_clock::now();
         switch(static_cast<Kind>(kind)) {
             case Kind::render:base_.render(i);break;
-            case Kind::raster:samples(worker)+=policy_.locality?raster_local(i):base_.raster(i);break;
+            case Kind::raster:samples(worker)+=policy_.locality?raster_local(i,worker):
+                base_.raster(i,shaded_samples_[worker],texture_sample_calls_[worker]);break;
             case Kind::msaa:base_.msaa(i);break;
             case Kind::aa:base_.aa(i);break;
         }
@@ -249,9 +252,11 @@ class BioPipeline {
         ++jobs(worker)[kind];
     }
     void summarize(unsigned kind,double elapsed) {
-        auto& wave=base_.waves_[kind];wave.executed=0;wave.samples=0;wave.milliseconds=elapsed;
+        auto& wave=base_.waves_[kind];wave.executed=0;wave.samples=0;
+        wave.shaded_samples=0;wave.texture_sample_calls=0;wave.milliseconds=elapsed;
         for(unsigned w=0;w<base_.workers_;++w){wave.worker_jobs[w]=jobs(w)[kind];
-            wave.executed+=jobs(w)[kind];if(kind==1)wave.samples+=samples(w);}
+            wave.executed+=jobs(w)[kind];if(kind==1){wave.samples+=samples(w);
+                wave.shaded_samples+=shaded_samples_[w];wave.texture_sample_calls+=texture_sample_calls_[w];}}
         if(wave.executed!=(kind==0?base_.triangle_count():base_.tiles_))
             throw std::runtime_error("ROOM_INCOMPLETE_WAVE");
     }

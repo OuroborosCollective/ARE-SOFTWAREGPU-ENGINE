@@ -221,19 +221,21 @@ inline std::array<double,4> surface_sample_grad(const SurfaceTexture& t,const Su
     return surface_sample(t,uv[0],uv[1],lod);
 }
 inline std::array<double,4> surface_binding(const std::vector<SurfaceTexture>& textures,std::int32_t id,
-        const SurfaceV2& uv,const SurfaceV2& dx,const SurfaceV2& dy,const std::array<double,4>& fallback) {
+        const SurfaceV2& uv,const SurfaceV2& dx,const SurfaceV2& dy,const std::array<double,4>& fallback,
+        std::uint64_t& texture_sample_calls) {
     if(id<0)return fallback;
     if(std::size_t(id)>=textures.size())throw std::runtime_error("MODEL_MATERIAL_TEXTURE_INDEX");
+    ++texture_sample_calls;
     return surface_sample_grad(textures[std::size_t(id)],uv,dx,dy);
 }
 inline SurfaceV3 surface_pbr(const SurfaceMaterial& m,const std::vector<SurfaceTexture>& textures,
         const SurfaceV2& uv,const SurfaceV3& interpolated_normal,const SurfaceV3& tangent_in,
         const SurfaceV3& bitangent_in,const SurfaceV3& world,const SurfaceV2& duvdx,
-        const SurfaceV2& duvdy,const SurfaceLighting& light) {
+        const SurfaceV2& duvdy,const SurfaceLighting& light,std::uint64_t& texture_sample_calls) {
     constexpr double pi=3.14159265358979323846;
     const auto white=std::array<double,4>{1,1,1,1};
-    const auto base_tex=surface_binding(textures,m.base_texture,uv,duvdx,duvdy,white);
-    const auto mr=surface_binding(textures,m.mr_texture,uv,duvdx,duvdy,white);
+    const auto base_tex=surface_binding(textures,m.base_texture,uv,duvdx,duvdy,white,texture_sample_calls);
+    const auto mr=surface_binding(textures,m.mr_texture,uv,duvdx,duvdy,white,texture_sample_calls);
     auto base=SurfaceV3{float(base_tex[0]*m.base_color[0]),float(base_tex[1]*m.base_color[1]),float(base_tex[2]*m.base_color[2])};
     const float metallic=std::clamp(float(mr[2])*m.metallic,0.0f,1.0f);
     const float roughness=std::clamp(float(mr[1])*m.roughness,0.045f,1.0f);
@@ -256,7 +258,7 @@ inline SurfaceV3 surface_pbr(const SurfaceMaterial& m,const std::vector<SurfaceT
             const double projected_b2=surface_dot(B,B);
             if(projected_b2>std::max(1e-20,b2*1e-12) && t2>tangent_len*1e-12) {
                 B=surface_normalize(B);
-                const auto map=surface_binding(textures,m.normal_texture,uv,duvdx,duvdy,{.5,.5,1,1});
+                const auto map=surface_binding(textures,m.normal_texture,uv,duvdx,duvdy,{.5,.5,1,1},texture_sample_calls);
                 SurfaceV3 q{float((2*map[0]-1)*m.normal_scale),float((2*map[1]-1)*m.normal_scale),float(2*map[2]-1)};
                 // Bilinear filtering can cancel opposing tangent-space normals.
                 if(surface_dot(q,q)>1e-20f) {
@@ -305,11 +307,11 @@ inline SurfaceV3 surface_pbr(const SurfaceMaterial& m,const std::vector<SurfaceT
         result[c]=direct_light[c]+ambient_light[c];
     }
     if(m.occlusion_texture>=0) {
-        const auto ao=surface_binding(textures,m.occlusion_texture,uv,duvdx,duvdy,white);
+        const auto ao=surface_binding(textures,m.occlusion_texture,uv,duvdx,duvdy,white,texture_sample_calls);
         const double factor=1.0-std::clamp(double(m.occlusion_strength),0.0,1.0)*(1.0-ao[0]);
         for(int c=0;c<3;++c)result[c]=float(direct_light[c]+ambient_light[c]*factor);
     }
-    const auto emissive_tex=surface_binding(textures,m.emissive_texture,uv,duvdx,duvdy,white);
+    const auto emissive_tex=surface_binding(textures,m.emissive_texture,uv,duvdx,duvdy,white,texture_sample_calls);
     for(int c=0;c<3;++c)result[c]+=float(double(m.emissive[c])*emissive_tex[c]);
     for(float c:result)if(!std::isfinite(c)||c<0||c>1e12f)throw std::runtime_error("MODEL_PBR_NONFINITE");
     return result;

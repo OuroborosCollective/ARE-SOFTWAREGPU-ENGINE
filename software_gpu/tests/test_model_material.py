@@ -25,12 +25,13 @@ int main(){
     SurfaceMip nm;nm.width=nm.height=1;nm.rgba={255,128,255,255};normal.mips.push_back(std::move(nm));normal.build_mips();
     SurfaceMaterial mat;mat.base_color={.8f,.7f,.6f,1};mat.metallic=.5f;mat.roughness=.7f;mat.normal_scale=.5f;mat.normal_texture=0;
     SurfaceLighting lighting;lighting.camera={0,0,4};
+    std::uint64_t texture_sample_calls=0;
     const auto color=surface_pbr(mat,std::vector<SurfaceTexture>{normal},{.5f,.5f},{0,0,1},{1,0,0},{0,1,0},
-                                 {0,0,0},{0,0},{0,0},lighting);
+                                 {0,0,0},{0,0},{0,0},lighting,texture_sample_calls);
     // Singular UV bases and cancelled normal-map samples must use the geometric normal.
     const auto shade=[&](SurfaceV3 bitangent) {
         return surface_pbr(mat,{normal},{.5f,.5f},{0,0,1},{1,0,0},bitangent,
-                           {0,0,0},{0,0},{0,0},lighting);
+                           {0,0,0},{0,0},{0,0},lighting,texture_sample_calls);
     };
     mat.normal_texture=-1;
     const auto geometric=shade({0,1,0});

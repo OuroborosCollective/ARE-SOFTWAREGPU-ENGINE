@@ -17,6 +17,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from software_gpu.research.model_probe import build_model_probe, load_asset, write_scene, run_model, SOURCES
+from software_gpu.research.model_receipts import SCHEMA, build_animated_model_receipt
 from software_gpu.research.bio_workrooms import POLICIES
 from tools.model_reference import pose
 from tools.benchmark_bio_workrooms import stats, environment
@@ -42,6 +43,7 @@ def reference_sample_times(duration, repeats):
 def hashes():
     files = [f'native/symbolic/{n}' for n in SOURCES] + ['software_gpu/research/model_probe.py',
        'software_gpu/research/model_material_import.py','tools/model_reference.py','tools/model_surface_reference.py',
+       'software_gpu/research/model_receipts.py','software_gpu/research/model_learning_import.py',
        'tools/benchmark_models.py','evidence/original-model-manifest-v1.json']
     return {p: hashlib.sha256((ROOT/p).read_bytes()).hexdigest() for p in files}
 
@@ -72,11 +74,16 @@ def main():
         p.error('--render-profile pbr requires --projection perspective')
     output = Path(a.output_dir).resolve(); output.mkdir(parents=True, exist_ok=True)
     start = time.monotonic(); before = hashes()
-    manifest = json.loads((ROOT/'evidence/original-model-manifest-v1.json').read_text())
+    source_revision = subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
+    manifest_bytes = (ROOT/'evidence/original-model-manifest-v1.json').read_bytes()
+    manifest = json.loads(manifest_bytes)
+    manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
     entries = {e['alias']: e for e in manifest['files'] if 'duplicate_of' not in e}
     used_aliases = set()
     exe, build = build_model_probe(output/'native')
-    report = dict(protocol='are.original-model-benchmark.v1', phase=a.phase, environment=environment(), build=build,
+    report = dict(protocol='are.original-model-benchmark.v1', receipt_schema=SCHEMA,
+        source_revision=source_revision, asset_manifest_sha256=manifest_sha256,
+        phase=a.phase, environment=environment(), build=build,
         source_sha256_before=before, source_sha256_after=None, originals_modified=False,
         config=dict(pixels=256, tile=32, workers=4, repeats=a.repeats, warmups=3, paired_order='alternating',
                     policy=a.bio_policy, projection=a.projection,render_profile=a.render_profile,
@@ -183,7 +190,15 @@ def main():
                     ({'frame':frame['frame'],'frame_total_ms':frame['frame_total_ms']} for frame in receipt['candidate_frame_timings']),
                     key=lambda frame:frame['frame_total_ms'],reverse=True)[:min(5,a.repeats)]
                 np.savez_compressed(output/(name+'-frames.npz'), frames=result['frames'], resolved=result['resolved'], depth=result['depth'])
-                case = dict(name=name,status='measured',input=metadata,offline_load_and_pack_ms=load_ms,receipt=receipt,summary=summary)
+                case_config=dict(report['config'],case=name,aliases=aliases,sample_times=metadata['times'])
+                asset_bindings=[dict(alias=alias,file=entries[alias]['file'],sha256=entries[alias]['sha256'],
+                                     bytes=entries[alias]['bytes']) for alias in aliases]
+                evidence_receipt=build_animated_model_receipt(
+                    case_name=name,source_revision=source_revision,source_sha256=before,
+                    build_receipt=build,asset_manifest_sha256=manifest_sha256,assets=asset_bindings,
+                    input_metadata=metadata,native_receipt=receipt,config=case_config)
+                case = dict(name=name,status='measured',input=metadata,offline_load_and_pack_ms=load_ms,
+                            receipt=receipt,summary=summary,evidence_receipt=evidence_receipt)
                 report['cases'].append(case)
                 print('RENDER_OK',name,'total speedup',summary['ratio_of_median_total'], 'candidate_ms',summary['candidate_total_ms']['median'],flush=True)
                 del result

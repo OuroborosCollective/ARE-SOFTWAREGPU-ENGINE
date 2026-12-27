@@ -107,6 +107,40 @@ after, typed-input hashes, response/frame hashes, raw timings and environment.
 Original-model runs require the original assets; CI runs a tiny real generated
 GLB, independent math checks and the actual native executable.
 
+## Versioned animated-model evidence
+
+Each measured case also carries `evidence_receipt` with schema
+`are.animated-model-benchmark-receipt.v1`. The original report protocol remains
+`are.original-model-benchmark.v1` so existing report readers can continue to read
+historical files. The canonical receipt binds the repository revision and source
+hash map, native build source and binary hashes, pipeline hash, original asset
+manifest and per-asset hashes, typed request hash, and a canonical pose-input hash.
+Its workload records resolution, tile size, workers, model/vertex/triangle/material/
+texture counts, projection, render profile, policy, timestamps, warmups, repeats,
+measurement order and the explicit non-use of a seed.
+
+Baseline and candidate raw timing samples are retained for total, geometry, render,
+CPU and every per-frame stage, including `triangle_prepare_ms`; each series carries
+median, linearly interpolated p95 and maximum recomputed by the validator. Per-frame
+evidence contains baseline/candidate RGBA, resolved-RGBA and float32-Depth hashes,
+full-buffer parity and the actual `sample_writes`, `shaded_samples` and
+`texture_sample_calls` counters. `sample_writes` counts depth-passing 4x MSAA
+samples; `shaded_samples` counts the PBR shade-function invocations; and
+`texture_sample_calls` counts valid material texture-binding lookups that invoke
+gradient sampling, not individual texel, bilinear-tap or mip fetches. These are
+runtime counters, not estimates from asset metadata.
+
+`software_gpu.research.model_receipts` is the single schema/validator used by the
+benchmark producer and `software_gpu.research.model_learning_import`. The importer
+is read-only and returns normalized observations; it does not update the runtime
+SQLite learner. It rejects legacy reports that lack the canonical case receipt
+with `MODEL_RECEIPT_SCHEMA_VERSION_MISSING`, and rejects unknown versions with an
+explicit unsupported-version error. Missing hashes, mismatched frame hashes,
+missing parity, inconsistent counters, altered statistics or changed pipeline
+bindings fail closed. Native CPU execution is marked separately from Vulkan
+command-buffer and ICD states; this benchmark reports Vulkan as not exercised/not
+probed and makes no hardware-GPU claim.
+
 ## Research connection
 
 The glTF skin transform follows the official [Khronos skinning tutorial](https://github.com/KhronosGroup/glTF-Tutorials/blob/main/gltfTutorial/gltfTutorial_020_Skins.md):
