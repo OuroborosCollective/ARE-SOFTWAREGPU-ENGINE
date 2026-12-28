@@ -238,7 +238,8 @@ class FeedGameModels(unittest.TestCase):
         blender = os.environ.get("ARE_BLENDER_BIN") or shutil.which("blender")
         if not blender:
             self.skipTest("Blender is required for the rest-pose integration regression")
-        self.feeder.BLENDER_BIN = blender
+        feeder = load()
+        feeder.BLENDER_BIN = blender
         source = self.tmp / "rigged.glb"
         builder = self.tmp / "build_rigged_fixture.py"
         builder.write_text(r'''
@@ -299,12 +300,12 @@ print("ARE_FIXTURE_EXPORT", sorted(result))
         self.assertTrue(any(p.get("targets") for m in source_doc.get("meshes", []) for p in m.get("primitives", [])),
                         "fixture must exercise a morph target")
 
-        baked, triangles, metadata = self.feeder.prepare(source, self.tmp)
+        baked, triangles, metadata = feeder.prepare(source, self.tmp)
         self.assertGreater(triangles, 0)
         self.assertTrue(metadata["static_geometry_baked"])
         self.assertEqual("rest_pose", metadata["bake_mode"])
         self.assertTrue(baked.name.endswith(".rest-pose.glb"))
-        self.assertIsNone(self.feeder.review_limits(baked))
+        self.assertIsNone(feeder.review_limits(baked))
         doc = self._read_glb_document(baked)
         self.assertFalse(doc.get("skins"))
         self.assertFalse(doc.get("animations"))
