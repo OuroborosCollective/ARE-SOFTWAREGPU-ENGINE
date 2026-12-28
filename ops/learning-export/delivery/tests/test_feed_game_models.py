@@ -246,6 +246,7 @@ import bpy, sys
 from pathlib import Path
 out = Path(sys.argv[sys.argv.index("--") + 1])
 bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.preferences.addon_enable(module="io_scene_gltf2")
 scene = bpy.context.scene
 arm_data = bpy.data.armatures.new("FixtureRig")
 armature = bpy.data.objects.new("FixtureRig", arm_data)
@@ -284,11 +285,14 @@ group = mesh.vertex_groups.new(name="Root")
 group.add([0, 1, 2], 1.0, "REPLACE")
 modifier = mesh.modifiers.new("FixtureSkin", "ARMATURE")
 modifier.object = armature
-bpy.ops.export_scene.gltf(filepath=str(out), export_format="GLB", use_selection=False)
+result = bpy.ops.export_scene.gltf(filepath=str(out), export_format="GLB", use_selection=False)
+print("ARE_FIXTURE_EXPORT", sorted(result))
 ''')
         generated = subprocess.run([blender, "--background", "--python", str(builder), "--", str(source)],
                                    capture_output=True, text=True, timeout=180)
         self.assertEqual(0, generated.returncode, generated.stdout + generated.stderr)
+        self.assertTrue(source.is_file(), generated.stdout + generated.stderr)
+        self.assertIn("ARE_FIXTURE_EXPORT", generated.stdout)
         source_doc = self._read_glb_document(source)
         self.assertTrue(source_doc.get("skins"), "fixture must exercise an actual glTF skin")
         self.assertTrue(source_doc.get("animations"), "fixture must exercise an actual glTF animation")

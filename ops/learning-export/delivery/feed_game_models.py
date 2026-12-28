@@ -53,6 +53,7 @@ PREPARE_SCRIPT = r'''
 import bpy, sys
 src, out = sys.argv[sys.argv.index("--") + 1:][:2]
 bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.preferences.addon_enable(module="io_scene_gltf2")
 (bpy.ops.import_scene.fbx if src.lower().endswith(".fbx") else bpy.ops.import_scene.gltf)(filepath=src)
 scene = bpy.context.scene
 scene.frame_set(scene.frame_start)

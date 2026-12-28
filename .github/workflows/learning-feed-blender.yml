@@ -34,6 +34,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y blender
+      - name: Install delivery test dependency
+        run: python -m pip install --disable-pip-version-check 'huggingface_hub==0.35.3'
       - name: Run delivery and real Blender integration tests
         run: |
           cd ops/learning-export/delivery/tests
