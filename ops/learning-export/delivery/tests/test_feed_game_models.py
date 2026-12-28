@@ -7,6 +7,9 @@ oversized source. The tests replace the submit command; they never touch the rea
 import importlib.util
 import json
 import os
+import shutil
+import struct
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -219,11 +222,97 @@ class FeedGameModels(unittest.TestCase):
         self.feeder.run(limit=50)
         self.assertEqual([20000, 12000], targets, "a failed reduction is not tried again every day")
 
-    def test_rigged_models_are_never_reduced(self):
-        self.feeder.review_limits = lambda glb: "STATIC_GEOMETRY_REQUIRED" if glb.name == "one.fbx" else None
+    def test_rest_pose_derivatives_keep_source_provenance_and_are_not_reduced_again(self):
+        self.feeder.prepare = lambda path, workdir: ((path, 5000, {"static_geometry_baked": True, "bake_mode": "rest_pose"})
+                                                     if path.name == "one.fbx" else (path, 5000))
+        self.feeder.review_limits = lambda glb: None
         self.feeder.shrink = lambda glb, workdir, target: self.fail("a rigged model must not be reduced")
         self.feeder.run(limit=50)
-        self.assertNotIn("one.fbx", self.submitted)
+        self.assertIn("one.fbx", self.submitted)
+        state = json.loads(self.feeder.STATE.read_text())
+        entry = next(value for value in state["submitted"].values() if value["path"].endswith("one.fbx"))
+        self.assertTrue(entry["static_geometry_baked"])
+        self.assertEqual("rest_pose", entry["bake_mode"])
+
+    def test_real_blender_bakes_rigged_glb_to_static_rest_pose(self):
+        blender = os.environ.get("ARE_BLENDER_BIN") or shutil.which("blender")
+        if not blender:
+            self.skipTest("Blender is required for the rest-pose integration regression")
+        self.feeder.BLENDER_BIN = blender
+        source = self.tmp / "rigged.glb"
+        builder = self.tmp / "build_rigged_fixture.py"
+        builder.write_text(r'''
+import bpy, sys
+from pathlib import Path
+out = Path(sys.argv[sys.argv.index("--") + 1])
+bpy.ops.wm.read_factory_settings(use_empty=True)
+scene = bpy.context.scene
+arm_data = bpy.data.armatures.new("FixtureRig")
+armature = bpy.data.objects.new("FixtureRig", arm_data)
+scene.collection.objects.link(armature)
+bpy.context.view_layer.objects.active = armature
+armature.select_set(True)
+bpy.ops.object.mode_set(mode="EDIT")
+bone = arm_data.edit_bones.new("Root")
+bone.head = (0, 0, 0)
+bone.tail = (0, 0, 1)
+bpy.ops.object.mode_set(mode="OBJECT")
+scene.frame_start = 1
+scene.frame_end = 2
+pose_bone = armature.pose.bones["Root"]
+pose_bone.rotation_mode = "XYZ"
+pose_bone.rotation_euler[1] = 0.6
+pose_bone.keyframe_insert(data_path="rotation_euler", frame=1)
+scene.frame_set(2)
+pose_bone.rotation_euler[1] = 0.0
+pose_bone.keyframe_insert(data_path="rotation_euler", frame=2)
+scene.frame_set(1)
+mesh_data = bpy.data.meshes.new("FixtureMesh")
+mesh_data.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)])
+mesh = bpy.data.objects.new("FixtureMesh", mesh_data)
+scene.collection.objects.link(mesh)
+mesh.shape_key_add(name="Basis")
+morph = mesh.shape_key_add(name="Morph")
+morph.data[1].co.z += 0.25
+morph.value = 0.4
+morph.keyframe_insert(data_path="value", frame=1)
+scene.frame_set(2)
+morph.value = 0.0
+morph.keyframe_insert(data_path="value", frame=2)
+scene.frame_set(1)
+group = mesh.vertex_groups.new(name="Root")
+group.add([0, 1, 2], 1.0, "REPLACE")
+modifier = mesh.modifiers.new("FixtureSkin", "ARMATURE")
+modifier.object = armature
+bpy.ops.export_scene.gltf(filepath=str(out), export_format="GLB", use_selection=False)
+''')
+        generated = subprocess.run([blender, "--background", "--python", str(builder), "--", str(source)],
+                                   capture_output=True, text=True, timeout=180)
+        self.assertEqual(0, generated.returncode, generated.stdout + generated.stderr)
+        source_doc = self._read_glb_document(source)
+        self.assertTrue(source_doc.get("skins"), "fixture must exercise an actual glTF skin")
+        self.assertTrue(source_doc.get("animations"), "fixture must exercise an actual glTF animation")
+        self.assertTrue(any(p.get("targets") for m in source_doc.get("meshes", []) for p in m.get("primitives", [])),
+                        "fixture must exercise a morph target")
+
+        baked, triangles, metadata = self.feeder.prepare(source, self.tmp)
+        self.assertGreater(triangles, 0)
+        self.assertTrue(metadata["static_geometry_baked"])
+        self.assertEqual("rest_pose", metadata["bake_mode"])
+        self.assertTrue(baked.name.endswith(".rest-pose.glb"))
+        self.assertIsNone(self.feeder.review_limits(baked))
+        doc = self._read_glb_document(baked)
+        self.assertFalse(doc.get("skins"))
+        self.assertFalse(doc.get("animations"))
+        self.assertFalse(doc.get("extensionsRequired"))
+        self.assertFalse(any(p.get("targets") for m in doc.get("meshes", []) for p in m.get("primitives", [])))
+
+    def _read_glb_document(self, path):
+        data = Path(path).read_bytes()
+        self.assertEqual(0x46546C67, struct.unpack_from("<I", data, 0)[0])
+        chunk_length, chunk_type = struct.unpack_from("<II", data, 12)
+        self.assertEqual(0x4E4F534A, chunk_type)
+        return json.loads(data[20:20 + chunk_length])
 
     def test_models_skipped_before_the_reduction_existed_are_tried_once_more(self):
         self.feeder.prepare = lambda path, workdir: (path, 31000 if path.name == "two.glb" else 5000)

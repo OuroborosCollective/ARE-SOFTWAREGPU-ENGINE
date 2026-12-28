@@ -29,6 +29,7 @@ LIMIT = 20
 FAILED_JOBS = Path("/var/lib/unityarpg/.local/share/are-arpg/worldforge-blender/failed")
 MAX_QUEUE_FAILURES = 3  # first try plus two retries, then the model is quarantined
 MAX_PREPARE_FAILURES = 3  # same bound for a model whose Blender export or check keeps failing (review of PR #398)
+BLENDER_BIN = os.environ.get("ARE_BLENDER_BIN", "/usr/local/bin/blender")
 SUFFIXES = {".fbx", ".glb"}
 
 
@@ -53,15 +54,60 @@ import bpy, sys
 src, out = sys.argv[sys.argv.index("--") + 1:][:2]
 bpy.ops.wm.read_factory_settings(use_empty=True)
 (bpy.ops.import_scene.fbx if src.lower().endswith(".fbx") else bpy.ops.import_scene.gltf)(filepath=src)
+scene = bpy.context.scene
+scene.frame_set(scene.frame_start)
+armatures = [o for o in scene.objects if o.type == "ARMATURE"]
+meshes = [o for o in scene.objects if o.type == "MESH"]
+has_armature_modifier = any(m.type == "ARMATURE" for o in meshes for m in o.modifiers)
+has_morphs = any(o.data.shape_keys for o in meshes)
+has_animation = any(o.animation_data for o in scene.objects)
+geometry_baked = bool(armatures or has_armature_modifier or has_morphs or has_animation)
+bake_mode = "rest_pose" if armatures or has_armature_modifier else "frame_basis"
+if geometry_baked:
+    for armature in armatures:
+        armature.data.pose_position = "REST"
+    scene.frame_set(scene.frame_start)
+    for obj in list(scene.objects):
+        shape_keys = getattr(getattr(obj, "data", None), "shape_keys", None)
+        for datablock in (obj, getattr(obj, "data", None), shape_keys):
+            if datablock is not None and datablock.animation_data:
+                datablock.animation_data_clear()
+        if obj.type == "MESH" and shape_keys:
+            for key in shape_keys.key_blocks[1:]:
+                key.value = 0.0
+    bpy.context.view_layer.update()
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    for obj in meshes:
+        world = obj.matrix_world.copy()
+        evaluated = obj.evaluated_get(depsgraph)
+        baked = bpy.data.meshes.new_from_object(evaluated, preserve_all_data_layers=True, depsgraph=depsgraph)
+        if baked is None:
+            raise RuntimeError("REST_POSE_MESH_BAKE_FAILED " + obj.name)
+        old_mesh = obj.data
+        obj.data = baked
+        for modifier in list(obj.modifiers):
+            obj.modifiers.remove(modifier)
+        obj.parent = None
+        obj.matrix_world = world
+        while obj.vertex_groups:
+            obj.vertex_groups.remove(obj.vertex_groups[0])
+        if old_mesh.users == 0:
+            bpy.data.meshes.remove(old_mesh)
+    for armature in armatures:
+        bpy.data.objects.remove(armature, do_unlink=True)
+    print("ARE_STATIC_GEOMETRY_BAKED", bake_mode)
 total = 0
 for o in bpy.context.scene.objects:
     if o.type == "MESH":
         o.data.calc_loop_triangles(); total += len(o.data.loop_triangles)
 print("ARE_TRIANGLES", total)
+if total <= 0:
+    raise RuntimeError("EMPTY_GEOMETRY")
 for image in bpy.data.images:
     if image.source == "FILE" and not image.packed_file and not image.has_data:
         bpy.data.images.remove(image)  # a texture that is missing on disk is dropped instead of breaking the export
-bpy.ops.export_scene.gltf(filepath=out, export_format="GLB", use_selection=False)
+
+bpy.ops.export_scene.gltf(filepath=out, export_format="GLB", use_selection=False, export_animations=False)
 print("ARE_EXPORTED", out)
 '''
 
@@ -175,19 +221,29 @@ def shrink(glb, workdir, target):
 
 
 def prepare(path, workdir):
-    """Return (self-contained GLB in workdir, triangle count) for one game model."""
+    """Return (self-contained GLB, triangle count, static-bake metadata) for one game model."""
     out = Path(workdir) / (path.stem + ".glb")
-    run = subprocess.run(["nice", "-n", "15", "/usr/local/bin/blender", "-b", "-t", "1", "--python-expr", PREPARE_SCRIPT,
+    run = subprocess.run(["nice", "-n", "15", BLENDER_BIN, "-b", "-t", "1", "--python-expr", PREPARE_SCRIPT,
                           "--", str(path), str(out)], capture_output=True, text=True, timeout=900)
     count = None
+    bake_mode = None
     for line in run.stdout.splitlines():
         if line.startswith("ARE_TRIANGLES "):
             count = int(line.split()[1])
+        elif line.startswith("ARE_STATIC_GEOMETRY_BAKED "):
+            bake_mode = line.split(maxsplit=1)[1]
     if count is None:
         raise RuntimeError("TRIANGLE_COUNT_FAILED " + (run.stderr.strip()[-200:] or run.stdout.strip()[-200:]))
-    if count <= MAX_TRIANGLES and not out.is_file():
+    if not out.is_file():
         raise RuntimeError("GLB_EXPORT_FAILED " + (run.stderr.strip()[-200:] or run.stdout.strip()[-200:]))
-    return out, count
+    metadata = {}
+    if bake_mode:
+        suffix = ".rest-pose.glb" if bake_mode == "rest_pose" else ".static-bake.glb"
+        baked_out = Path(workdir) / (path.stem + suffix)
+        out.replace(baked_out)
+        out = baked_out
+        metadata.update({"static_geometry_baked": True, "bake_mode": bake_mode})
+    return out, count, metadata
 
 
 def candidates():
@@ -264,7 +320,9 @@ def run(limit=LIMIT):
             continue
         with tempfile.TemporaryDirectory(prefix="are-feed-") as workdir:
             try:
-                glb, count = prepare(path, workdir)
+                prepared = prepare(path, workdir)
+                glb, count = prepared[:2]
+                preparation = prepared[2] if len(prepared) > 2 else {}
                 refusal = f"TRIANGLES {count}" if count > MAX_TRIANGLES else review_limits(glb)
             except Exception as error:  # noqa: BLE001 - retried on later runs, quarantined after the bound
                 prepare_failures[content] = prepare_failures.get(content, 0) + 1
@@ -286,12 +344,13 @@ def run(limit=LIMIT):
                 except Exception as error:  # noqa: BLE001 - remembered like a refusal; not retried every day
                     refusal = f"SHRINK {type(error).__name__}: {error}"[:200]
                 if refusal:
-                    too_large[content] = {"path": str(path), "triangles": original, "reason": original_refusal, "shrink": refusal}
+                    too_large[content] = {"path": str(path), "triangles": original, "reason": original_refusal,
+                                          "shrink": refusal, **preparation}
                     report["skipped"].append({"path": str(path), "triangles": original, "reason": original_refusal, "shrink": refusal})
                     save(state)
                     continue
             if refusal:
-                too_large[content] = {"path": str(path), "triangles": count, "reason": refusal}
+                too_large[content] = {"path": str(path), "triangles": count, "reason": refusal, **preparation}
                 report["skipped"].append({"path": str(path), "triangles": count, "reason": refusal})
                 save(state)
                 continue
@@ -300,7 +359,7 @@ def run(limit=LIMIT):
             except Exception as error:  # noqa: BLE001 - a busy queue is transient: retried on the next run
                 report["failed"].append({"path": str(path), "error": f"{type(error).__name__}: {error}"})
                 continue
-        done[content] = {"path": str(path), "job": key}
+        done[content] = {"path": str(path), "job": key, **preparation}
         if reduced_from is not None:
             done[content]["reduced_from"] = reduced_from
         families[family(path)] = families.get(family(path), 0) + 1
