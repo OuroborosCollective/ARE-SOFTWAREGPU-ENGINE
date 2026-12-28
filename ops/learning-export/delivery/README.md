@@ -9,6 +9,12 @@ Deployed on the Ashen Crypt VPS since 2026-12-13. These three jobs sit around th
 | `feed_game_models.py` | `are-learning-feed` (daily, max 20 models) | The learner only learns from completed authoring jobs. This feeds the game's own static models to the World Forge Blender queue: headless Blender exports each FBX/glTF to one self-contained GLB (the queue refuses external textures). It checks the review's limits with a margin (vertices per POSITION accessor, indices, GLB bytes, static geometry only) and never submits a file twice. A job the queue failed, or a model whose export keeps failing, is retried twice and then quarantined. The state file is replaced atomically. |
 | `health.py` | `are-learning-health` (daily) | Runs the runtime tests on a copy of the real learning DB, warns when no measurement arrived for 3 days and writes `export-receipts/health.json`. |
 
+## Model-format boundary
+
+The feeder accepts `.fbx` and `.glb` sources. Headless Blender imports those sources (FBX or glTF) and exports a self-contained `model.glb`; WorldForge reviews that GLB, not the authoring file. Repeated `GLB_REVIEW_SIZE_LIMIT` refusals are cached by verified content hash, reason, and engine version, with a source-metadata index to avoid rereading an unchanged oversized file. A changed file, receipt, or engine version is checked again.
+
+This path does not import Blender `.blend` projects or Unity `.prefab` files. The feeder/reviewer does not claim prefab parsing or general Unity scene import support.
+
 ## Security
 - Units run as the DB owner (`unityarpg`) with `UMask=0077`, `ProtectSystem=strict` and narrow `ReadWritePaths`. The feeder runs without network (`PrivateNetwork=yes`).
 - The Hugging Face token is read from a `0600` file (`ARE_HF_TOKEN_FILE`) and is never logged or stored here.

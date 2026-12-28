@@ -1,5 +1,5 @@
-"""Real sparse negative files: a budget refusal is not source/geometry evidence."""
-from contextlib import contextmanager, redirect_stdout
+"""Real sparse negative files: budget refusals verify source bytes, never geometry."""
+from contextlib import redirect_stdout
 import hashlib
 import io
 import json
@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from software_gpu import __version__
 from software_gpu.integrations.aurion.offline_lod_worker import MAX_GLB_BYTES
+import software_gpu.integrations.worldforge as worldforge
 from software_gpu.integrations.worldforge import main, review, scan
 from software_gpu.tests.test_aurion_offline_lod import synthetic_glb
 
@@ -35,20 +36,6 @@ def make_job(root, *, name="a", oversized=True):
     return job, record
 
 
-@contextmanager
-def forbid_source_open(model):
-    """Observe IO only; all receipt/filesystem/renderer behavior stays real."""
-    real_open = Path.open
-
-    def observed_open(path, *args, **kwargs):
-        if path == model:
-            raise AssertionError("OVERBUDGET_SOURCE_WAS_OPENED")
-        return real_open(path, *args, **kwargs)
-
-    with patch.object(Path, "open", observed_open):
-        yield
-
-
 class WorldForgeBudgetTests(unittest.TestCase):
     def assert_budget_diagnostic(self, line, job):
         diagnostic = json.loads(line)
@@ -58,7 +45,8 @@ class WorldForgeBudgetTests(unittest.TestCase):
         self.assertEqual(diagnostic["reason"], "GLB_REVIEW_SIZE_LIMIT")
         self.assertEqual(diagnostic["observedBytes"], MAX_GLB_BYTES + 1)
         self.assertEqual(diagnostic["maxReviewBytes"], MAX_GLB_BYTES)
-        self.assertIs(diagnostic["sourceHashVerified"], False)
+        self.assertIs(diagnostic["sourceHashVerified"], True)
+        self.assertEqual(diagnostic["sourceSha256"], diagnostic["declaredModelSha256"])
         self.assertIs(diagnostic["geometryReviewed"], False)
         self.assertIs(diagnostic["manualReviewRequired"], True)
         receipt_bytes = (job / "receipt.json").read_bytes()
@@ -67,13 +55,14 @@ class WorldForgeBudgetTests(unittest.TestCase):
         self.assertNotIn("modelSha256", diagnostic)
         return diagnostic
 
-    def test_fresh_oversized_review_refuses_before_reading_source(self):
+    def test_fresh_oversized_review_verifies_hash_but_does_not_review_geometry(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             job, _ = make_job(root)
-            with forbid_source_open(job / "model.glb"):
-                with self.assertRaisesRegex(ValueError, "GLB_REVIEW_SIZE_LIMIT"):
-                    review(job, root / "out")
+            with self.assertRaisesRegex(ValueError, "GLB_REVIEW_SIZE_LIMIT") as raised:
+                review(job, root / "out")
+            self.assertIs(raised.exception.diagnostic["sourceHashVerified"], True)
+            self.assertIs(raised.exception.diagnostic["geometryReviewed"], False)
             self.assertEqual(list((root / "out").rglob("report.json")), [])
 
     def test_exact_byte_limit_keeps_hash_and_parser_validation(self):
@@ -97,24 +86,71 @@ class WorldForgeBudgetTests(unittest.TestCase):
             self.assertEqual(output.getvalue(), "")
             self.assertEqual(list((root / "out").rglob("report.json")), [])
 
-    def test_repeat_scan_is_unverified_budget_refusal_without_cached_geometry(self):
+    def test_repeat_scan_logs_verified_budget_refusal_once_without_geometry_cache(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            job, record = make_job(root)
+            outputs = []
+            for _ in range(2):
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    scan(root / "jobs", root / "out", limit=1)
+                outputs.append(output.getvalue().strip())
+            diagnostic = self.assert_budget_diagnostic(outputs[0], job)
+            self.assertEqual(outputs[1], "", "An unchanged oversized source is logged only once")
+            index = root / "out" / ".admission-index" / job.name / __version__
+            self.assertTrue(list(index.glob("*.json")))
+            content = (root / "out" / ".admissions" / __version__ / "GLB_REVIEW_SIZE_LIMIT"
+                       / f"{diagnostic['sourceSha256']}.json")
+            self.assertTrue(content.is_file(), "The refusal cache is keyed by verified content hash")
+            self.assertEqual(list((root / "out").rglob("report.json")), [])
+
+            record["refreshedReceipt"] = True
+            (job / "receipt.json").write_text(json.dumps(record), encoding="utf-8")
+            refreshed = io.StringIO()
+            with redirect_stdout(refreshed):
+                scan(root / "jobs", root / "out", limit=1)
+            self.assertEqual(refreshed.getvalue(), "", "Identical content/reason/version is deduplicated across receipts")
+
+            # A changed source is re-hashed. Once its receipt is updated, it
+            # receives a new content/receipt identity and one new refusal.
+            with (job / "model.glb").open("r+b") as stream:
+                stream.write(b"changed!")
+            raw = (job / "model.glb").read_bytes()
+            record["files"][0]["sha256"] = hashlib.sha256(raw).hexdigest()
+            (job / "receipt.json").write_text(json.dumps(record), encoding="utf-8")
+            output = io.StringIO()
+            with redirect_stdout(output):
+                scan(root / "jobs", root / "out", limit=1)
+            self.assert_budget_diagnostic(output.getvalue().strip(), job)
+
+    def test_changed_bytes_with_stale_receipt_fail_instead_of_using_old_refusal(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             job, _ = make_job(root)
-            for _ in range(2):
-                output = io.StringIO()
-                with forbid_source_open(job / "model.glb"), redirect_stdout(output):
-                    scan(root / "jobs", root / "out", limit=1)
-                self.assert_budget_diagnostic(output.getvalue().strip(), job)
-            self.assertEqual(list((root / "out").rglob("report.json")), [])
-            # Changing bytes without changing size must never become a
-            # source-hash identity claim, even with the same old receipt.
+            with redirect_stdout(io.StringIO()):
+                scan(root / "jobs", root / "out", limit=1)
             with (job / "model.glb").open("r+b") as stream:
                 stream.write(b"changed!")
             output = io.StringIO()
-            with forbid_source_open(job / "model.glb"), redirect_stdout(output):
+            with redirect_stdout(output), self.assertRaisesRegex(ValueError, "SOURCE_SHA256_MISMATCH"):
                 scan(root / "jobs", root / "out", limit=1)
-            self.assert_budget_diagnostic(output.getvalue().strip(), job)
+            self.assertEqual(output.getvalue(), "")
+
+    def test_engine_version_change_emits_a_new_refusal(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            job, _ = make_job(root)
+            first = io.StringIO()
+            with redirect_stdout(first):
+                scan(root / "jobs", root / "out", limit=1)
+            self.assert_budget_diagnostic(first.getvalue().strip(), job)
+            second = io.StringIO()
+            with patch.object(worldforge, "__version__", "test-next-engine"), redirect_stdout(second):
+                scan(root / "jobs", root / "out", limit=1)
+            diagnostic = json.loads(second.getvalue().strip())
+            self.assertEqual(diagnostic["engineVersion"], "test-next-engine")
+            self.assertEqual(diagnostic["reason"], "GLB_REVIEW_SIZE_LIMIT")
 
     def test_old_oversized_manual_report_is_not_reused_as_geometry_evidence(self):
         with TemporaryDirectory() as tmp:
@@ -132,7 +168,7 @@ class WorldForgeBudgetTests(unittest.TestCase):
             report_path.write_text(json.dumps(report), encoding="utf-8")
             before = report_path.read_bytes()
             output = io.StringIO()
-            with forbid_source_open(job / "model.glb"), redirect_stdout(output):
+            with redirect_stdout(output):
                 scan(root / "jobs", root / "out", limit=1)
             self.assert_budget_diagnostic(output.getvalue().strip(), job)
             self.assertEqual(report_path.read_bytes(), before)
@@ -145,7 +181,7 @@ class WorldForgeBudgetTests(unittest.TestCase):
             os.utime(over, ns=(2_000_000_000, 2_000_000_000))
             os.utime(good, ns=(1_000_000_000, 1_000_000_000))
             output = io.StringIO()
-            with forbid_source_open(over / "model.glb"), redirect_stdout(output):
+            with redirect_stdout(output):
                 scan(root / "jobs", root / "out", limit=1)
             lines = output.getvalue().splitlines()
             self.assertEqual(len(lines), 2)
@@ -174,12 +210,12 @@ class WorldForgeBudgetTests(unittest.TestCase):
             self.assertEqual(json.loads((result / "report.json").read_text())["status"], "reviewed")
             self.assertEqual(len(list(result.glob("*.bmp"))), 6)
 
-    def test_single_review_cli_reports_unverified_refusal_without_success_report(self):
+    def test_single_review_cli_reports_verified_refusal_without_success_report(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             job, _ = make_job(root)
             output = io.StringIO()
-            with forbid_source_open(job / "model.glb"), redirect_stdout(output):
+            with redirect_stdout(output):
                 main(["review", str(job), str(root / "out")])
             self.assert_budget_diagnostic(output.getvalue().strip(), job)
             self.assertEqual(list((root / "out").rglob("report.json")), [])

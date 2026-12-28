@@ -38,32 +38,136 @@ def receipt(job):
     return hashlib.sha256(raw).hexdigest(), model
 
 
+def _source_identity(info):
+    return {"device": info.st_dev, "inode": info.st_ino, "size": info.st_size,
+            "mtimeNs": info.st_mtime_ns, "ctimeNs": info.st_ctime_ns}
+
+
+def _read_small_json(path):
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 64 * 1024:
+            return None
+        value = json.loads(path.read_text("utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _budget_cache_paths(output, job, digest, content_sha256):
+    index = output / ".admission-index" / job.name / __version__ / f"{digest}.json"
+    content = (output / ".admissions" / __version__ / "GLB_REVIEW_SIZE_LIMIT"
+               / f"{content_sha256}.json")
+    return index, content
+
+
+def _valid_budget_content_cache(path, source_sha256, size):
+    content = _read_small_json(path)
+    return bool(content
+                and content.get("schema") == "are.worldforge.admission-cache.v1"
+                and content.get("engineVersion") == __version__
+                and content.get("reason") == "GLB_REVIEW_SIZE_LIMIT"
+                and content.get("contentSha256") == source_sha256
+                and content.get("status") == "not-admitted"
+                and content.get("observedBytes") == size
+                and content.get("maxReviewBytes") == MAX_GLB_BYTES
+                and content.get("geometryReviewed") is False)
+
+
+def _write_budget_index(output, job, digest, source_sha256, source_identity):
+    index_path, _ = _budget_cache_paths(output, job, digest, source_sha256)
+    _write_json_atomically(index_path, {
+        "schema": "are.worldforge.admission-index.v1", "engineVersion": __version__,
+        "jobId": job.name, "receiptSha256": digest,
+        "reason": "GLB_REVIEW_SIZE_LIMIT", "contentSha256": source_sha256,
+        "sourceMetadata": source_identity,
+    })
+
+
+def _has_cached_budget_refusal(output, job, digest, model, source_identity):
+    index_path = output / ".admission-index" / job.name / __version__ / f"{digest}.json"
+    index = _read_small_json(index_path)
+    if (not index or index.get("schema") != "are.worldforge.admission-index.v1"
+            or index.get("engineVersion") != __version__ or index.get("jobId") != job.name
+            or index.get("receiptSha256") != digest or index.get("reason") != "GLB_REVIEW_SIZE_LIMIT"
+            or index.get("sourceMetadata") != source_identity
+            or index.get("contentSha256") != model["sha256"]):
+        return False
+    _, content_path = _budget_cache_paths(output, job, digest, index["contentSha256"])
+    return _valid_budget_content_cache(content_path, index["contentSha256"], source_identity["size"])
+
+
+def _write_json_atomically(path, record):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=path.parent) as temporary:
+        staged = Path(temporary) / path.name
+        staged.write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
+        staged.replace(path)
+
+
+def _cache_budget_refusal(output, error):
+    _, content_path = _budget_cache_paths(
+        output, error.job, error.receipt_sha256, error.source_sha256)
+    _write_json_atomically(content_path, {
+        "schema": "are.worldforge.admission-cache.v1", "engineVersion": __version__,
+        "reason": str(error), "contentSha256": error.source_sha256,
+        "observedBytes": error.size, "maxReviewBytes": MAX_GLB_BYTES,
+        "status": "not-admitted", "geometryReviewed": False,
+    })
+    _write_budget_index(output, error.job, error.receipt_sha256,
+                        error.source_sha256, error.source_identity)
+
+
 class WorldForgeBudgetRefusal(ValueError):
-    """Metadata-only refusal, never a validated source or geometry report."""
-    def __init__(self, job, digest, model, size):
+    """Verified content is over budget, but no geometry review was performed."""
+    def __init__(self, job, digest, model, size, source_sha256, source_identity):
         super().__init__("GLB_REVIEW_SIZE_LIMIT")
+        self.job = job
+        self.receipt_sha256 = digest
+        self.size = size
+        self.source_sha256 = source_sha256
+        self.source_identity = source_identity
         self.diagnostic = {
             "schema": "are.worldforge.admission.v1", "engineVersion": __version__,
             "jobId": job.name, "receiptSha256": digest,
             "declaredModelSha256": model["sha256"], "observedBytes": size,
             "maxReviewBytes": MAX_GLB_BYTES, "status": "not-admitted",
             "reason": str(self), "manualReviewRequired": True,
-            "sourceHashVerified": False, "geometryReviewed": False,
+            "sourceHashVerified": True, "sourceSha256": source_sha256,
+            "geometryReviewed": False,
         }
 
 
-def _check_review_source(job, digest, model):
-    """Refuse large sources before fresh import or any report-cache lookup."""
+def _check_review_source(job, digest, model, output=None):
+    """Verify source identity; reuse a budget refusal only while its source is unchanged."""
     source = job / "model.glb"
     if source.is_symlink() or not source.is_file():
         raise ValueError("SOURCE_FILE_MISSING_OR_LINK")
-    size = source.stat().st_size
+    info = source.stat()
+    size = info.st_size
     if size != model["size"]:
         raise ValueError("SOURCE_SIZE_MISMATCH")
     if size > MAX_GLB_BYTES:
-        # No source open/hash, geometry parse, or persisted review takes place.
-        # Rechecking metadata is not a claim that these bytes match the receipt.
-        raise WorldForgeBudgetRefusal(job, digest, model, size)
+        source_identity = _source_identity(info)
+        if output is not None and _has_cached_budget_refusal(output, job, digest, model, source_identity):
+            return True
+        state = hashlib.sha256()
+        with source.open("rb") as stream:
+            for part in iter(lambda: stream.read(1024 * 1024), b""):
+                state.update(part)
+        source_sha256 = state.hexdigest()
+        if source.is_symlink() or _source_identity(source.stat()) != source_identity:
+            raise ValueError("SOURCE_CHANGED_DURING_HASH")
+        if source_sha256 != model["sha256"]:
+            raise ValueError("SOURCE_SHA256_MISMATCH")
+        if output is not None:
+            _, content_path = _budget_cache_paths(output, job, digest, source_sha256)
+            if _valid_budget_content_cache(content_path, source_sha256, size):
+                # A different receipt or refreshed metadata index for identical
+                # bytes must not emit the same versioned refusal again.
+                _write_budget_index(output, job, digest, source_sha256, source_identity)
+                return True
+        raise WorldForgeBudgetRefusal(job, digest, model, size, source_sha256, source_identity)
+    return False
 
 
 def cluster(points, faces, cells):
@@ -249,7 +353,8 @@ def scan(results, output, limit):
             continue
         try:
             digest, model = receipt(job)
-            _check_review_source(job, digest, model)
+            if _check_review_source(job, digest, model, output):
+                continue
             cached = output / job.name / __version__ / digest
             if (cached / "report.json").is_file():
                 # Cache skips may not silently hide a changed source or
@@ -259,9 +364,9 @@ def scan(results, output, limit):
             print(review(job, output), flush=True)
             processed += 1
         except WorldForgeBudgetRefusal as error:
-            # A rejected/unverified input does not consume a geometry-review
-            # slot. Invalid receipts, changed sizes/hashes and corrupt inputs
-            # still take the failure path below.
+            # One verified content hash/reason/version record suppresses repeat
+            # diagnostics while file identity is unchanged; no review slot is used.
+            _cache_budget_refusal(output, error)
             print(json.dumps(error.diagnostic, sort_keys=True), flush=True)
         except (ValueError, OSError, KeyError) as error:
             failures.append(f"{job.name}: {error}")
