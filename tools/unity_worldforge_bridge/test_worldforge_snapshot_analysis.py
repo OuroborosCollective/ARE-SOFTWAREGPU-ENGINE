@@ -1,0 +1,71 @@
+import copy, hashlib, json, os, tempfile, unittest
+from pathlib import Path
+import worldforge_snapshot_analysis as a
+
+BASE={"schema":"worldforge.unity-mesh.v1","asset":"Cube.fbx","assetPath":"Assets/Samples/Cube.fbx",
+"assetGuid":"0123456789abcdef0123456789abcdef",
+"vertices":[[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]],
+"triangles":[[0,2,1],[0,3,2],[4,5,6],[4,6,7],[0,1,5],[0,5,4],[1,2,6],[1,6,5],[2,3,7],[2,7,6],[3,0,4],[3,4,7]]}
+
+class Contract(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.path=Path(self.temp.name)
+        self.mesh=self.path/"mesh.json"
+    def tearDown(self):
+        self.temp.cleanup()
+    def load(self, doc=BASE):
+        raw=json.dumps(doc).encode()
+        self.mesh.write_bytes(raw)
+        x,d=a.load_snapshot(self.mesh)
+        self.assertEqual(d,hashlib.sha256(raw).hexdigest())
+        return x,d
+    def test_real_engine_and_deterministic_tiles(self):
+        x,d=self.load()
+        y=a.analyze(x,d,16)
+        self.assertEqual(y,a.analyze(x,d,16))
+        self.assertEqual(y["engineVersion"],"1.2.89")
+        self.assertEqual(y["triangleCount"],12)
+        self.assertGreater(y["tileCount"],1)
+        self.assertEqual(y["bounds"],{"min":[-1,-1,-1],"max":[1,1,1]})
+        self.assertTrue(y["analyticalOnly"])
+        self.assertEqual(y["sourceSha256"],d)
+        a.publish_fresh(self.path/"result.json",y)
+        self.assertEqual(json.loads((self.path/"result.json").read_bytes()),y)
+    def test_single_cell_duplicate_faces(self):
+        x=copy.deepcopy(BASE);x["triangles"].append(x["triangles"][0])
+        doc,d=self.load(x); r=a.analyze(doc,d,1)
+        self.assertEqual(r["triangleCount"],13)
+        self.assertEqual(r["tileCount"],1)
+    def test_no_overwrite_and_symlink(self):
+        f=self.path/"result"; f.write_text("unchanged")
+        with self.assertRaises(FileExistsError): a.publish_fresh(f,{"x":1})
+        self.assertEqual(f.read_text(),"unchanged")
+        link=self.path/"link";link.symlink_to(self.path/"missing")
+        with self.assertRaises(FileExistsError): a.publish_fresh(link,{"x":1})
+        self.assertFalse((self.path/"missing").exists())
+    def test_reject_invalid_geometry_identity(self):
+        variants=[("assetPath","Assets/../Cube.fbx"),("assetGuid","bad"),("asset","Other.fbx"),
+                  ("vertices",[[0,0,0],[1,0,0],[0,True,0]]),
+                  ("triangles",[[0,1,99]]),("triangles",[[0,True,2]]),("triangles",[]),
+                  ("vertices",[[0,0,0]]*25001),("vertices",[[0,0,0],[1,0,0],[0,float("nan"),0]])]
+        for k,v in variants:
+            with self.subTest(k=k):
+                x=copy.deepcopy(BASE);x[k]=v
+                self.mesh.write_text(json.dumps(x))
+                with self.assertRaises(ValueError): a.load_snapshot(self.mesh)
+    def test_duplicate_json_and_symlink_input(self):
+        self.mesh.write_text('{"schema":"x","schema":"y"}')
+        with self.assertRaises(ValueError):a.load_snapshot(self.mesh)
+        link=self.path/"meshlink";link.symlink_to(self.mesh)
+        with self.assertRaises(ValueError):a.load_snapshot(link)
+    def test_zero_extent_fails(self):
+        x=copy.deepcopy(BASE);x["vertices"]=[[0,0,0]]*8
+        doc,d=self.load(x)
+        with self.assertRaises(ValueError):a.analyze(doc,d,16)
+    def test_all_grid_bounds(self):
+        x,d=self.load()
+        for cells in (0,65,True):
+            with self.assertRaises(ValueError):a.analyze(x,d,cells)
+
+if __name__=="__main__":unittest.main(verbosity=2)
