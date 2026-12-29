@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
+from threading import Lock
+from time import perf_counter_ns
 
 import numpy as np
 
@@ -184,19 +186,192 @@ def cluster(points, faces, cells):
 
 _MAX_BATCH_TRIANGLES = 4096
 _MAX_BATCH_VERTICES = 8192
+_REMAP_CALIBRATION = None
+_REMAP_CALIBRATION_LOCK = Lock()
+_RING_MIN_POINTS = 6
+_RING_MIN_GROUPS = 2
+_RING_RADIUS_TOLERANCE = 0.02
 
 
-def _remap_tile_faces(global_faces, vertex_ids, source_vertex_count):
+def _dense_remap(global_faces, vertex_ids, source_vertex_count):
+    remap = np.full(source_vertex_count, -1, dtype=np.int64)
+    remap[vertex_ids] = np.arange(len(vertex_ids), dtype=np.int64)
+    return remap[global_faces].astype(np.int32, copy=False)
+
+
+def _searchsorted_remap(global_faces, vertex_ids):
+    return np.searchsorted(vertex_ids, global_faces).astype(np.int32, copy=False)
+
+
+def _is_concentric_ring_cloud(points, tolerance=_RING_RADIUS_TOLERANCE):
+    """Return whether XY points contain separated circular or affine rings."""
+    points = np.asarray(points)
+    if (points.ndim != 2 or points.shape[1] < 2
+            or len(points) < _RING_MIN_POINTS
+            or not np.isfinite(points[:, :2]).all()):
+        return False
+    xy = points[:, :2].astype(np.float64, copy=False)
+    center = xy.mean(axis=0)
+    centered = xy - center
+    covariance = centered.T @ centered / len(centered)
+    eigenvalues, eigenvectors = np.linalg.eigh(covariance)
+    largest = float(eigenvalues[-1])
+    if (not np.isfinite(largest) or largest <= 0
+            or not np.isfinite(eigenvalues).all()):
+        return False
+    # Whitening removes rotation, anisotropic scale, and XY shear from an
+    # affine image of concentric circles. Reject near-line point sets rather
+    # than amplifying numerical noise through the inverse square root.
+    if eigenvalues[0] <= largest * 1e-8:
+        return False
+    normalized = centered @ eigenvectors
+    normalized /= np.sqrt(eigenvalues)
+    radii = np.linalg.norm(normalized, axis=1)
+    span = float(radii.max() - radii.min())
+    if not np.isfinite(span) or span <= 0:
+        return False
+    radii.sort()
+    threshold = max(span * float(tolerance), np.finfo(np.float32).eps)
+    boundaries = np.flatnonzero(np.diff(radii) > threshold) + 1
+    counts = np.diff(np.concatenate(([0], boundaries, [len(radii)])))
+    populated_groups = int(np.count_nonzero(counts >= 3))
+    return populated_groups >= _RING_MIN_GROUPS
+
+
+def _is_affine_ring_slice(points, tolerance=_RING_RADIUS_TOLERANCE):
+    """Return whether a 2D slice is one affine image of a single ring."""
+    points = np.asarray(points)
+    if (points.ndim != 2 or points.shape[1] != 2
+            or len(points) < _RING_MIN_POINTS
+            or not np.isfinite(points).all()):
+        return False
+    centered = points.astype(np.float64, copy=False) - points.mean(axis=0)
+    covariance = centered.T @ centered / len(centered)
+    eigenvalues, eigenvectors = np.linalg.eigh(covariance)
+    largest = float(eigenvalues[-1])
+    if (not np.isfinite(eigenvalues).all() or largest <= 0
+            or eigenvalues[0] <= largest * 1e-8):
+        return False
+    normalized = centered @ eigenvectors
+    normalized /= np.sqrt(eigenvalues)
+    radii = np.linalg.norm(normalized, axis=1)
+    median = float(np.median(radii))
+    return bool(np.isfinite(median) and median > 0
+                and (radii.max() - radii.min())
+                <= median * max(4.0 * float(tolerance), 1e-6))
+
+
+def _analyze_affine_ring_layers(points, tolerance=_RING_RADIUS_TOLERANCE):
+    """Analyze ring groups in affine principal-axis slices.
+
+    Each slice is analyzed in its two-dimensional principal plane.  The
+    reverse slice sequence is compared with the forward sequence and a
+    reflected reconstruction is returned for callers that need the canonical
+    orientation.
+    """
+    points = np.asarray(points)
+    result = {
+        "ring_detected": False,
+        "mirror_symmetric": False,
+        "layer_count": 0,
+        "layer_ring_flags": (),
+        "reconstructed": None,
+    }
+    if (points.ndim != 2 or points.shape[1] != 3
+            or len(points) < _RING_MIN_POINTS * _RING_MIN_GROUPS
+            or not np.isfinite(points).all()):
+        return result
+    points64 = points.astype(np.float64, copy=False)
+    center = points64.mean(axis=0)
+    centered = points64 - center
+    covariance = centered.T @ centered / len(centered)
+    eigenvalues, eigenvectors = np.linalg.eigh(covariance)
+    if (not np.isfinite(eigenvalues).all()
+            or eigenvalues[-1] <= 0
+            or eigenvalues[0] <= eigenvalues[-1] * 1e-8):
+        return result
+    principal = centered @ eigenvectors
+    layer_axis = principal[:, 0]
+    span = float(layer_axis.max() - layer_axis.min())
+    if not np.isfinite(span) or span <= 0:
+        return result
+    order = np.argsort(layer_axis, kind="stable")
+    sorted_axis = layer_axis[order]
+    threshold = max(span * float(tolerance), np.finfo(np.float64).eps)
+    boundaries = np.flatnonzero(np.diff(sorted_axis) > threshold) + 1
+    groups = np.split(order, boundaries)
+    groups = [group for group in groups if len(group) >= _RING_MIN_POINTS]
+    if len(groups) < _RING_MIN_GROUPS:
+        return result
+    flags = []
+    layer_centers = []
+    for group in groups:
+        flags.append(_is_affine_ring_slice(principal[group, 1:], tolerance))
+        layer_centers.append(float(layer_axis[group].mean()))
+    layer_centers = np.asarray(layer_centers)
+    mirror_scale = max(span, np.finfo(np.float64).eps)
+    mirror_symmetric = (
+        flags == flags[::-1]
+        and np.allclose(layer_centers, -layer_centers[::-1],
+                        rtol=0.0, atol=mirror_scale * float(tolerance)))
+    reflected = principal.copy()
+    reflected[:, 0] *= -1.0
+    reconstructed = reflected @ eigenvectors.T + center
+    result.update(
+        ring_detected=bool(all(flags)),
+        mirror_symmetric=bool(mirror_symmetric),
+        layer_count=len(groups),
+        layer_ring_flags=tuple(bool(flag) for flag in flags),
+        reconstructed=reconstructed.astype(points.dtype, copy=False),
+    )
+    return result
+
+
+def _calibrate_remap_costs():
+    """Measure bounded representative remaps once for the current process."""
+    samples = []
+    for source_count, local_count, triangles in (
+            (10_000, 512, 256), (100_000, 2_048, 1_024),
+            (100_000, 8_192, 4_096)):
+        vertex_ids = np.linspace(
+            0, source_count - 1, local_count, dtype=np.int32)
+        global_faces = np.resize(
+            vertex_ids, triangles * 3).reshape(triangles, 3)
+        dense_work = source_count + local_count
+        search_work = global_faces.size * (1.0 + np.log2(local_count))
+        dense_times = []
+        search_times = []
+        for _ in range(3):
+            start = perf_counter_ns()
+            _dense_remap(global_faces, vertex_ids, source_count)
+            dense_times.append(perf_counter_ns() - start)
+            start = perf_counter_ns()
+            _searchsorted_remap(global_faces, vertex_ids)
+            search_times.append(perf_counter_ns() - start)
+        samples.append((
+            float(np.median(dense_times)) / dense_work,
+            float(np.median(search_times)) / search_work))
+    dense_factor, search_factor = np.median(np.asarray(samples), axis=0)
+    return float(dense_factor), float(search_factor)
+
+
+def _remap_tile_faces(global_faces, vertex_ids, source_vertex_count,
+                      ring_hint=False):
     """Map global tile faces with the cheaper bounded strategy."""
+    global _REMAP_CALIBRATION
+    if _REMAP_CALIBRATION is None:
+        with _REMAP_CALIBRATION_LOCK:
+            if _REMAP_CALIBRATION is None:
+                _REMAP_CALIBRATION = _calibrate_remap_costs()
+    if ring_hint:
+        return "searchsorted", _searchsorted_remap(global_faces, vertex_ids)
     index_count = global_faces.size
     dense_work = source_vertex_count + len(vertex_ids)
     search_work = index_count * (1.0 + np.log2(max(2, len(vertex_ids))))
-    if search_work < dense_work:
-        return ("searchsorted",
-                np.searchsorted(vertex_ids, global_faces).astype(np.int32, copy=False))
-    remap = np.full(source_vertex_count, -1, dtype=np.int64)
-    remap[vertex_ids] = np.arange(len(vertex_ids), dtype=np.int64)
-    return "dense", remap[global_faces].astype(np.int32, copy=False)
+    dense_factor, search_factor = _REMAP_CALIBRATION
+    if search_work * search_factor < dense_work * dense_factor:
+        return "searchsorted", _searchsorted_remap(global_faces, vertex_ids)
+    return "dense", _dense_remap(global_faces, vertex_ids, source_vertex_count)
 
 
 def iter_geometry_tiles(points, faces, cells=16):
@@ -226,6 +401,11 @@ def iter_geometry_tiles(points, faces, cells=16):
     ordered_faces = faces[order].astype(np.int32, copy=False)
     ordered_coords = coords[order]
     bounds = {"min": minimum.tolist(), "max": maximum.tolist(), "scale": scale}
+    layered = (_analyze_affine_ring_layers(points) if cells == 1 else None)
+    global_ring_hint = cells == 1 and (
+        _is_concentric_ring_cloud(points)
+        or (layered is not None and layered["ring_detected"]
+            and layered["mirror_symmetric"]))
     start = 0
     while start < len(ordered_faces):
         coord = tuple(int(value) for value in ordered_coords[start])
@@ -234,7 +414,8 @@ def iter_geometry_tiles(points, faces, cells=16):
             end += 1
         global_faces = ordered_faces[start:end]
         vertex_ids = np.unique(global_faces.reshape(-1))
-        _, local_faces = _remap_tile_faces(global_faces, vertex_ids, len(points))
+        _, local_faces = _remap_tile_faces(
+            global_faces, vertex_ids, len(points), ring_hint=global_ring_hint)
         yield {
             "tile": coord,
             "bounds": bounds,
@@ -242,6 +423,7 @@ def iter_geometry_tiles(points, faces, cells=16):
             "points": points[vertex_ids].copy(),
             "faces": local_faces.astype(np.int32, copy=False),
             "triangles": len(global_faces),
+            "ring_fast_path": global_ring_hint,
         }
         start = end
 

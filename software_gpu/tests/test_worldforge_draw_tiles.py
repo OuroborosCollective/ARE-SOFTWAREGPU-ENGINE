@@ -6,7 +6,9 @@ import unittest
 import numpy as np
 
 from software_gpu.integrations.worldforge import (
+    _analyze_affine_ring_layers,
     _batch_tile_meshes,
+    _is_concentric_ring_cloud,
     _remap_tile_faces,
     draw,
     draw_tiles,
@@ -49,6 +51,93 @@ class WorldForgeDrawTilesTests(unittest.TestCase):
         strategy, local_faces = _remap_tile_faces(global_faces, vertex_ids, 100000)
         self.assertEqual(strategy, "dense")
         self.assertTrue(np.array_equal(local_faces, global_faces))
+
+    def test_concentric_ring_fast_path_selects_searchsorted_with_parity(self):
+        angles = np.arange(8, dtype=np.float32) * (2 * np.pi / 8)
+        ring_points = np.vstack([
+            np.stack([np.cos(angles), np.sin(angles), np.zeros(8)], axis=1),
+            np.stack([2 * np.cos(angles), 2 * np.sin(angles), np.zeros(8)], axis=1),
+        ]).astype(np.float32)
+        global_faces = np.asarray([
+            [i, (i + 1) % 8, 8 + i]
+            for i in range(8)
+        ], dtype=np.int32)
+        vertex_ids = np.unique(global_faces.reshape(-1))
+        self.assertTrue(_is_concentric_ring_cloud(ring_points))
+        strategy, local_faces = _remap_tile_faces(
+            global_faces, vertex_ids, 100000, ring_hint=True)
+        expected = np.searchsorted(vertex_ids, global_faces).astype(np.int32)
+        self.assertEqual(strategy, "searchsorted")
+        self.assertTrue(np.array_equal(local_faces, expected))
+
+    def test_non_ring_points_do_not_trigger_ring_fast_path(self):
+        points = np.asarray([
+            [0., 0., 0.], [1., 0., 0.], [0., 2., 0.],
+            [3., 1., 0.], [2., 4., 0.], [5., 2., 0.],
+        ], dtype=np.float32)
+        self.assertFalse(_is_concentric_ring_cloud(points))
+
+    def test_affine_elliptical_rings_trigger_ring_fast_path(self):
+        angles = np.arange(12, dtype=np.float64) * (2 * np.pi / 12)
+        base = np.vstack([
+            np.stack([np.cos(angles), np.sin(angles), np.zeros(12)], axis=1),
+            np.stack([2 * np.cos(angles), 2 * np.sin(angles), np.zeros(12)], axis=1),
+        ])
+        affine = np.asarray([[2.5, 0.7], [-0.35, 1.4]])
+        transformed_xy = base[:, :2] @ affine.T + np.asarray([4., -3.])
+        points = np.column_stack([transformed_xy, base[:, 2]]).astype(np.float32)
+        self.assertTrue(_is_concentric_ring_cloud(points))
+
+    def test_affine_ring_fast_path_preserves_remap_parity(self):
+        angles = np.arange(12, dtype=np.float32) * (2 * np.pi / 12)
+        points = np.vstack([
+            np.stack([2.5 * np.cos(angles), 0.8 * np.sin(angles), np.zeros(12)], axis=1),
+            np.stack([5. * np.cos(angles), 1.6 * np.sin(angles), np.zeros(12)], axis=1),
+        ]).astype(np.float32)
+        faces = np.asarray([
+            [i, (i + 1) % 12, 12 + i]
+            for i in range(12)
+        ], dtype=np.int32)
+        ids = np.unique(faces.reshape(-1))
+        self.assertTrue(_is_concentric_ring_cloud(points))
+        _, affine_faces = _remap_tile_faces(
+            faces, ids, 100000, ring_hint=True)
+        _, reference_faces = _remap_tile_faces(
+            faces, ids, 100000, ring_hint=False)
+        self.assertTrue(np.array_equal(affine_faces, reference_faces))
+
+    def test_affine_layered_rings_are_mirror_checked_and_reconstructed(self):
+        angles = np.arange(8, dtype=np.float64) * (2 * np.pi / 8)
+        layers = []
+        affine = np.asarray([[2.0, 0.45], [-0.2, 1.25]])
+        for z in (-1., 0., 1.):
+            xy = np.stack([np.cos(angles), np.sin(angles)], axis=1)
+            xy = xy @ affine.T
+            layers.append(np.column_stack([xy, np.full(8, z)]))
+        points = np.concatenate(layers).astype(np.float32)
+
+        analysis = _analyze_affine_ring_layers(points)
+
+        self.assertTrue(analysis["ring_detected"])
+        self.assertTrue(analysis["mirror_symmetric"])
+        self.assertEqual(analysis["layer_count"], 3)
+        self.assertEqual(analysis["layer_ring_flags"], (True, True, True))
+        self.assertEqual(analysis["reconstructed"].shape, points.shape)
+        self.assertTrue(np.isfinite(analysis["reconstructed"]).all())
+
+    def test_geometry_tiles_mark_concentric_ring_fast_path(self):
+        angles = np.arange(8, dtype=np.float32) * (2 * np.pi / 8)
+        points = np.vstack([
+            np.stack([np.cos(angles), np.sin(angles), np.zeros(8)], axis=1),
+            np.stack([2 * np.cos(angles), 2 * np.sin(angles), np.zeros(8)], axis=1),
+        ]).astype(np.float32)
+        faces = np.asarray([
+            [i, (i + 1) % 8, 8 + i]
+            for i in range(8)
+        ], dtype=np.int32)
+        tiles = list(iter_geometry_tiles(points, faces, cells=1))
+        self.assertEqual(len(tiles), 1)
+        self.assertTrue(tiles[0]["ring_fast_path"])
 
     def test_batch_flushes_on_triangle_or_vertex_budget(self):
         tiles = list(iter_geometry_tiles(self.points, self.faces, cells=2))
