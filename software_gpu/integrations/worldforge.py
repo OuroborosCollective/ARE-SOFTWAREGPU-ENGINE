@@ -221,14 +221,14 @@ def iter_geometry_tiles(points, faces, cells=16):
             end += 1
         global_faces = ordered_faces[start:end]
         vertex_ids = np.unique(global_faces.reshape(-1))
-        remap = np.full(len(points), -1, dtype=np.int64)
-        remap[vertex_ids] = np.arange(len(vertex_ids), dtype=np.int64)
+        # np.unique returns sorted ids; searchsorted avoids a dense per-tile map.
+        local_faces = np.searchsorted(vertex_ids, global_faces)
         yield {
             "tile": coord,
             "bounds": bounds,
             "vertex_ids": vertex_ids.astype(np.int32),
             "points": points[vertex_ids].copy(),
-            "faces": remap[global_faces].astype(np.int32),
+            "faces": local_faces.astype(np.int32, copy=False),
             "triangles": len(global_faces),
         }
         start = end
@@ -301,20 +301,27 @@ def draw(points, faces, basis, pixels, image):
         raster.executor.shutdown(wait=True)
 
 
-def draw_tiles(tiles, basis, pixels, image):
+def draw_tiles(tiles, basis, pixels, image,
+               max_triangles=_MAX_BATCH_TRIANGLES,
+               max_vertices=_MAX_BATCH_VERTICES):
     """Render ordered local tiles through bounded batches on one framebuffer."""
     fb = Framebuffer(pixels, pixels)
     raster = SoftwareRasterizer(fb, num_threads=1)
     rendered = False
     try:
         fb.clear(20, 24, 32, 255, depth=1.0)
-        for points, faces in _batch_tile_meshes(tiles):
+        batches = _batch_tile_meshes(
+            tiles, max_triangles=max_triangles, max_vertices=max_vertices)
+        for points, faces in batches:
             clip = points @ basis.T
             a, b, c = (clip[faces[:, j], :2] for j in range(3))
             ab, ac = b - a, c - a
             flip = ab[:, 0] * ac[:, 1] < ab[:, 1] * ac[:, 0]
-            oriented = faces.copy()
-            oriented[flip] = oriented[flip][:, [0, 2, 1]]
+            if np.any(flip):
+                oriented = faces.copy()
+                oriented[flip] = oriented[flip][:, [0, 2, 1]]
+            else:
+                oriented = faces
             raster.draw_mesh([Vertex(v) for v in clip], oriented.tolist(),
                              VertexColorShader())
             rendered = True

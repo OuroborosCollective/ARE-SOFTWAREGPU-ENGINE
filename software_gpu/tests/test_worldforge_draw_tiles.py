@@ -66,5 +66,19 @@ class WorldForgeDrawTilesTests(unittest.TestCase):
                              (root / "tiled.bmp").read_bytes())
 
 
+    def test_draw_tiles_accepts_forced_batch_budgets(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            basis = np.eye(3, dtype=np.float32)
+            expected = draw(self.points, self.faces, basis, 64, root / "full.bmp")
+            tiled = draw_tiles(
+                iter_geometry_tiles(self.points, self.faces, cells=2),
+                basis, 64, root / "batched.bmp",
+                max_triangles=1, max_vertices=3)
+            self.assertTrue(np.array_equal(expected, tiled))
+            self.assertEqual((root / "full.bmp").read_bytes(),
+                             (root / "batched.bmp").read_bytes())
+
+
 if __name__ == "__main__":
     unittest.main()
