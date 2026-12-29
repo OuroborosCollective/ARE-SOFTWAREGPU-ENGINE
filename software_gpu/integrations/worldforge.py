@@ -182,6 +182,107 @@ def cluster(points, faces, cells):
     return centers, mapped[np.sort(keep)]
 
 
+_MAX_BATCH_TRIANGLES = 4096
+_MAX_BATCH_VERTICES = 8192
+
+
+def iter_geometry_tiles(points, faces, cells=16):
+    """Yield deterministic, locally indexed tiles from decoded geometry."""
+    points = np.asarray(points)
+    faces = np.asarray(faces)
+    if points.ndim != 2 or points.shape[1] != 3 or not np.isfinite(points).all():
+        raise ValueError("GEOMETRY_POINTS_INVALID")
+    if (faces.ndim != 2 or faces.shape[1] != 3
+            or not np.issubdtype(faces.dtype, np.integer)):
+        raise ValueError("GEOMETRY_FACES_INVALID")
+    if type(cells) is not int or not 1 <= cells <= 256:
+        raise ValueError("GEOMETRY_TILE_GRID_INVALID")
+    if (not len(points) or not len(faces) or np.any(faces < 0)
+            or np.max(faces) >= len(points)):
+        raise ValueError("GEOMETRY_FACES_INVALID")
+    minimum = points.min(axis=0).astype(np.float64)
+    maximum = points.max(axis=0).astype(np.float64)
+    scale = float(np.max(maximum - minimum))
+    if not np.isfinite(scale) or scale <= 0:
+        raise ValueError("GEOMETRY_BOUNDS_INVALID")
+    normalized = (points.astype(np.float64) - minimum) / scale
+    coords = np.floor(normalized[faces].mean(axis=1) * cells).astype(np.int32)
+    coords = np.clip(coords, 0, cells - 1)
+    order = np.lexsort((faces[:, 2], faces[:, 1], faces[:, 0],
+                        coords[:, 2], coords[:, 1], coords[:, 0]))
+    ordered_faces = faces[order].astype(np.int32, copy=False)
+    ordered_coords = coords[order]
+    bounds = {"min": minimum.tolist(), "max": maximum.tolist(), "scale": scale}
+    start = 0
+    while start < len(ordered_faces):
+        coord = tuple(int(value) for value in ordered_coords[start])
+        end = start + 1
+        while end < len(ordered_faces) and tuple(ordered_coords[end]) == coord:
+            end += 1
+        global_faces = ordered_faces[start:end]
+        vertex_ids = np.unique(global_faces.reshape(-1))
+        remap = np.full(len(points), -1, dtype=np.int64)
+        remap[vertex_ids] = np.arange(len(vertex_ids), dtype=np.int64)
+        yield {
+            "tile": coord,
+            "bounds": bounds,
+            "vertex_ids": vertex_ids.astype(np.int32),
+            "points": points[vertex_ids].copy(),
+            "faces": remap[global_faces].astype(np.int32),
+            "triangles": len(global_faces),
+        }
+        start = end
+
+
+def _batch_tile_meshes(tiles, max_triangles=_MAX_BATCH_TRIANGLES,
+                       max_vertices=_MAX_BATCH_VERTICES):
+    """Combine ordered local tiles into bounded, globally indexed mesh batches."""
+    if (type(max_triangles) is not int or max_triangles < 1
+            or type(max_vertices) is not int or max_vertices < 3):
+        raise ValueError("GEOMETRY_BATCH_BUDGET_INVALID")
+    batch_points = []
+    batch_faces = []
+    vertex_count = triangle_count = 0
+
+    def flush():
+        nonlocal batch_points, batch_faces, vertex_count, triangle_count
+        if not triangle_count:
+            return None
+        points = np.concatenate(batch_points, axis=0).astype(np.float32, copy=False)
+        faces = np.concatenate(batch_faces, axis=0).astype(np.int32, copy=False)
+        batch_points, batch_faces = [], []
+        vertex_count = triangle_count = 0
+        return points, faces
+
+    for tile in tiles:
+        if not isinstance(tile, dict):
+            raise ValueError("GEOMETRY_TILE_INVALID")
+        points = np.asarray(tile.get("points"))
+        faces = np.asarray(tile.get("faces"))
+        if (points.ndim != 2 or points.shape[1] != 3
+                or faces.ndim != 2 or faces.shape[1] != 3
+                or not np.issubdtype(faces.dtype, np.integer)
+                or not np.isfinite(points).all()):
+            raise ValueError("GEOMETRY_TILE_INVALID")
+        if not len(faces):
+            continue
+        if (np.any(faces < 0) or np.max(faces) >= len(points)
+                or len(faces) > max_triangles or len(points) > max_vertices):
+            raise ValueError("GEOMETRY_TILE_BUDGET_EXCEEDED")
+        if (triangle_count + len(faces) > max_triangles
+                or vertex_count + len(points) > max_vertices):
+            result = flush()
+            if result is not None:
+                yield result
+        batch_points.append(points.astype(np.float32, copy=False))
+        batch_faces.append(faces.astype(np.int32, copy=False) + vertex_count)
+        vertex_count += len(points)
+        triangle_count += len(faces)
+    result = flush()
+    if result is not None:
+        yield result
+
+
 def draw(points, faces, basis, pixels, image):
     clip = points @ basis.T
     a, b, c = (clip[faces[:, j], :2] for j in range(3))
@@ -194,6 +295,31 @@ def draw(points, faces, basis, pixels, image):
     try:
         fb.clear(20, 24, 32, 255, depth=1.0)
         raster.draw_mesh([Vertex(v) for v in clip], oriented.tolist(), VertexColorShader())
+        fb.save_bmp(str(image))
+        return fb.depth_buffer < 1.0
+    finally:
+        raster.executor.shutdown(wait=True)
+
+
+def draw_tiles(tiles, basis, pixels, image):
+    """Render ordered local tiles through bounded batches on one framebuffer."""
+    fb = Framebuffer(pixels, pixels)
+    raster = SoftwareRasterizer(fb, num_threads=1)
+    rendered = False
+    try:
+        fb.clear(20, 24, 32, 255, depth=1.0)
+        for points, faces in _batch_tile_meshes(tiles):
+            clip = points @ basis.T
+            a, b, c = (clip[faces[:, j], :2] for j in range(3))
+            ab, ac = b - a, c - a
+            flip = ab[:, 0] * ac[:, 1] < ab[:, 1] * ac[:, 0]
+            oriented = faces.copy()
+            oriented[flip] = oriented[flip][:, [0, 2, 1]]
+            raster.draw_mesh([Vertex(v) for v in clip], oriented.tolist(),
+                             VertexColorShader())
+            rendered = True
+        if not rendered:
+            raise ValueError("GEOMETRY_TILES_EMPTY")
         fb.save_bmp(str(image))
         return fb.depth_buffer < 1.0
     finally:
