@@ -71,7 +71,19 @@ def _unlinked(st):
 
 def _file_identity(st):
     require(_unlinked(st) and stat.S_ISREG(st.st_mode) and st.st_ino>0,"regular identifiable nonlinked input required")
-    return (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+    return (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns,
+            getattr(st,"st_birthtime_ns",None))
+
+def _same_file_across_views(by_path,by_fd,*,windows):
+    # CPython >=3.12 on Windows may report birthtime as lstat().st_ctime
+    # but FILE_BASIC_INFO.ChangeTime as fstat().st_ctime. See CPython
+    # win32_xstat and _Py_attribute_data_to_stat, issue #157671.
+    # Require the same device, inode, size, mtime and birthtime before
+    # reading, without comparing incompatible ctime meanings. Both complete
+    # views (including their own ctime) must remain unchanged after reading.
+    if windows and by_path[5] is not None and by_fd[5] is not None:
+        return by_path[:4]==by_fd[:4] and by_path[5]==by_fd[5]
+    return by_path==by_fd
 
 def _canonical_file(path):
     identity=_file_identity(path.lstat())
@@ -95,11 +107,12 @@ def _open_verified_file(path,max_bytes):
         # open; O_BINARY avoids translation on Windows. The descriptor must be
         # a regular file with the same identity before any content is read.
         fd=os.open(path,os.O_RDONLY|_NOFOLLOW|getattr(os,"O_BINARY",0)|getattr(os,"O_NONBLOCK",0))
-        require(_file_identity(os.fstat(fd))==before and _canonical_file(path)==(before,parents),
-            "input changed before reading")
+        fd_before=_file_identity(os.fstat(fd))
+        require(_same_file_across_views(before,fd_before,windows=os.name=="nt")
+            and _canonical_file(path)==(before,parents),"input changed before reading")
         with os.fdopen(fd,"rb",closefd=False) as stream:
             yield stream,before[2]
-        require(_file_identity(os.fstat(fd))==before and _canonical_file(path)==(before,parents),
+        require(_file_identity(os.fstat(fd))==fd_before and _canonical_file(path)==(before,parents),
             "input changed while reading")
     except (OSError,RuntimeError) as error:
         raise Refusal("input unavailable or changed during verified read") from error

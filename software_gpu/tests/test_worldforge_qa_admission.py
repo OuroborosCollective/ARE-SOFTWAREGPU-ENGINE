@@ -1,5 +1,5 @@
 """Synthetic-only validation tests. No test fixture becomes a production learning record."""
-import copy,json,tempfile,unittest
+import copy,json,os,sys,tempfile,unittest
 from pathlib import Path
 from software_gpu.training import worldforge_qa_admission as q
 
@@ -157,6 +157,35 @@ class AdmissionTests(unittest.TestCase):
         for field in ("frameEvidencePresent","traversalEvidencePresent"):
             b=Bundle();b.rows["candidate"]["proof"][field]=True
             self.assertRefused(b,"separate authentic measurement")
+
+    def test_windows_stat_compatibility_and_same_source_change_checks(self):
+        # Synthetic metadata tuple exercises the known CPython Windows API
+        # discrepancy; actual-file assertion and diagnostic below test this host.
+        path=(11,22,33,44,55,55)
+        fd=(11,22,33,44,66,55)
+        self.assertTrue(q._same_file_across_views(path,fd,windows=True))
+        self.assertFalse(q._same_file_across_views(path,fd,windows=False))
+        for index in (0,1,2,3,5):
+            wrong=list(fd);wrong[index]+=1
+            self.assertFalse(q._same_file_across_views(path,tuple(wrong),windows=True))
+        self.assertFalse(q._same_file_across_views(path,fd[:5]+(None,),windows=True))
+        self.assertFalse(q._same_file_across_views(path[:5]+(None,),fd[:5]+(None,),windows=True))
+        # Same-source comparisons retain ctime; the real mutation test also
+        # exercises the descriptor + canonical path checks after reading.
+        self.assertNotEqual(fd,fd[:4]+(67,)+fd[5:])
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d).resolve()/"synthetic-stat.json"
+            p.write_bytes(b"first");p.write_bytes(b"second")
+            by_path=q._file_identity(p.lstat())
+            with p.open("rb") as handle:
+                by_fd=q._file_identity(os.fstat(handle.fileno()))
+            # No file paths, file ids, timestamps, or data in diagnostic output.
+            print("verified-view-diagnostic",sys.version_info[:3],os.name,
+                "same-core",by_path[:4]==by_fd[:4],"same-ctime",by_path[4]==by_fd[4],
+                "has-birthtime",by_path[5] is not None and by_fd[5] is not None,
+                "same-birthtime",by_path[5]==by_fd[5])
+            self.assertTrue(q._same_file_across_views(by_path,by_fd,windows=os.name=="nt"))
+            self.assertEqual(q.read_file(p),b"second")
 
     def test_verified_input_native_and_portable_fallback_refuse_link_and_mutation(self):
         # Actual temporary files, no fake filesystem. Force the Windows-style
