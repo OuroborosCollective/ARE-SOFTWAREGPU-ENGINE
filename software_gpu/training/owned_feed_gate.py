@@ -6,8 +6,8 @@ learning database or network access. Intended integration point is immediately
 before the existing Blender prepare/submit path after a shadow audit and owner review.
 """
 from pathlib import Path
-import hashlib,os,stat
-from .worldforge_qa_admission import exact,parse,sha,require,enum,digest,MAX_INPUT_ASSETS,Refusal
+import hashlib
+from .worldforge_qa_admission import exact,parse,sha,require,enum,digest,MAX_INPUT_ASSETS,Refusal,_open_verified_file
 
 MAX_SOURCE_BYTES=64*1024*1024
 
@@ -32,22 +32,17 @@ def approved_sources(raw,pin):
     return allowed
 
 def content_identity(path,root):
-    path=Path(path).absolute();root=Path(root).resolve(strict=True)
-    require(path.resolve(strict=True)==path and root in path.parents,"source outside admitted directory or linked")
-    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
-    try:
-        st=os.fstat(fd)
-        require(stat.S_ISREG(st.st_mode) and 0<st.st_size<=MAX_SOURCE_BYTES,"invalid source size/type")
-        h=hashlib.sha256();count=0
-        with os.fdopen(fd,"rb",closefd=False) as handle:
-            for block in iter(lambda:handle.read(1<<20),b""):
-                count+=len(block);require(count<=MAX_SOURCE_BYTES,"source size changed")
-                h.update(block)
-        after=os.fstat(fd);current=path.lstat()
-        identity=lambda s:(s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns)
-        require(count==st.st_size and identity(after)==identity(st)==identity(current),"source changed during rights read")
-        return h.hexdigest()
-    finally:os.close(fd)
+    path=Path(path).absolute()
+    try:root=Path(root).resolve(strict=True)
+    except (OSError,RuntimeError) as error:raise Refusal("admitted root unavailable") from error
+    require(root in path.parents,"source outside admitted directory or linked")
+    h=hashlib.sha256();count=0
+    with _open_verified_file(path,MAX_SOURCE_BYTES) as (handle,size):
+        for block in iter(lambda:handle.read(1<<20),b""):
+            count+=len(block);require(count<=MAX_SOURCE_BYTES,"source size changed")
+            h.update(block)
+        require(count==size,"source changed during rights read")
+    return h.hexdigest()
 
 def check_source(path,root,allowlist_bytes,allowlist_pin):
     """Fixed aggregate-only response. Directory membership never proves rights."""

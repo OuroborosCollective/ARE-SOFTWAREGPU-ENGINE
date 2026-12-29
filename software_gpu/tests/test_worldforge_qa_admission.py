@@ -158,6 +158,29 @@ class AdmissionTests(unittest.TestCase):
             b=Bundle();b.rows["candidate"]["proof"][field]=True
             self.assertRefused(b,"separate authentic measurement")
 
+    def test_verified_input_native_and_portable_fallback_refuse_link_and_mutation(self):
+        # Actual temporary files, no fake filesystem. Force the Windows-style
+        # absence of O_NOFOLLOW once on every OS while keeping all identity checks.
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();p=root/"synthetic.json";p.write_bytes(b'{"fixture":true}')
+            link=root/"linked.json";link.symlink_to(p)
+            inner=root/"inner";inner.mkdir();actual=inner/"test.json";actual.write_bytes(b"fixture")
+            junction=root/"linked-parent";junction.symlink_to(inner,target_is_directory=True)
+            original=q._NOFOLLOW
+            try:
+                for flag in (original,0):
+                    q._NOFOLLOW=flag
+                    self.assertEqual(q.read_file(p),b'{"fixture":true}')
+                    with self.assertRaises(q.Refusal):q.read_file(link)
+                    with self.assertRaises(q.Refusal):q.read_file(junction/"test.json")
+                    with self.assertRaises(q.Refusal):q.read_file(inner)
+                    with self.assertRaises(q.Refusal):
+                        with q._open_verified_file(p,q.MAX_BYTES) as (handle,size):
+                            self.assertEqual(handle.read(1),b"{")
+                            p.write_bytes(b"changed longer fixture than before")
+                    p.write_bytes(b'{"fixture":true}')
+            finally:q._NOFOLLOW=original
+
     def test_content_addressed_dedupe_and_inverse_pair_conflict_test_bytes_only(self):
         b=Bundle();r=b.test_validate();again=b.test_validate()
         self.assertEqual(q.canonical(r),q.canonical(again))
@@ -166,6 +189,7 @@ class AdmissionTests(unittest.TestCase):
         inverse=b.test_validate()
         self.assertEqual(r["comparisonId"],inverse["comparisonId"])
         with tempfile.TemporaryDirectory() as d:
+            d=Path(d).resolve()
             status,path=q._publish_bytes(d,r["comparisonId"],q.canonical(r))
             self.assertEqual(status,"written-exclusive-file")
             self.assertEqual(q._publish_bytes(d,again["comparisonId"],q.canonical(again))[0],"deduplicated")

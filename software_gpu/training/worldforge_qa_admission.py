@@ -9,6 +9,7 @@ binding, not cryptographic proof that a reviewed statement is true.
 from __future__ import annotations
 import argparse, hashlib, json, math, os, re, stat, tempfile
 from pathlib import Path
+from contextlib import contextmanager
 
 SCHEMA="are.worldforge.qa-comparison.v1"
 TEST_SCHEMA="are.worldforge.qa-validation-test.v1"
@@ -59,19 +60,57 @@ def parse(raw):
     except Refusal:raise
     except (UnicodeError,ValueError,RecursionError) as e:
         raise Refusal("invalid JSON encoding/structure") from e
-def read_file(path):
-    path=Path(path).absolute()
+# Windows has no O_NOFOLLOW. Do not silently drop link/identity checks there:
+# reject reparse points (including junctions), verify the opened descriptor
+# against the original lstat before reading, and repeat after bounded reading.
+_NOFOLLOW=getattr(os,"O_NOFOLLOW",0)
+_REPARSE=getattr(stat,"FILE_ATTRIBUTE_REPARSE_POINT",0x400)
+
+def _unlinked(st):
+    return not stat.S_ISLNK(st.st_mode) and not (getattr(st,"st_file_attributes",0)&_REPARSE)
+
+def _file_identity(st):
+    require(_unlinked(st) and stat.S_ISREG(st.st_mode) and st.st_ino>0,"regular identifiable nonlinked input required")
+    return (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+
+def _canonical_file(path):
+    identity=_file_identity(path.lstat())
     require(path.resolve(strict=True)==path,"linked input path refused")
-    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
+    parents=[]
+    for parent in path.parents:
+        st=parent.lstat()
+        require(_unlinked(st) and stat.S_ISDIR(st.st_mode) and st.st_ino>0,"linked/unidentifiable input parent refused")
+        parents.append((st.st_dev,st.st_ino))
+    require(_file_identity(path.lstat())==identity,"input changed during canonical path check")
+    return identity,tuple(parents)
+
+@contextmanager
+def _open_verified_file(path,max_bytes):
+    path=Path(path).absolute()
+    fd=None
     try:
-        st=os.fstat(fd)
-        require(stat.S_ISREG(st.st_mode) and 0<st.st_size<=MAX_BYTES,"regular bounded JSON file required")
-        with os.fdopen(fd,"rb",closefd=False) as f:raw=f.read(MAX_BYTES+1)
-        require(len(raw)==st.st_size,"input changed while reading")
-        after=os.fstat(fd)
-        require((st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns)==(after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns),"input changed while reading")
-        return raw
-    finally:os.close(fd)
+        before,parents=_canonical_file(path)
+        require(0<before[2]<=max_bytes,"regular bounded input file required")
+        # NONBLOCK prevents a swapped FIFO from indefinitely blocking the POSIX
+        # open; O_BINARY avoids translation on Windows. The descriptor must be
+        # a regular file with the same identity before any content is read.
+        fd=os.open(path,os.O_RDONLY|_NOFOLLOW|getattr(os,"O_BINARY",0)|getattr(os,"O_NONBLOCK",0))
+        require(_file_identity(os.fstat(fd))==before and _canonical_file(path)==(before,parents),
+            "input changed before reading")
+        with os.fdopen(fd,"rb",closefd=False) as stream:
+            yield stream,before[2]
+        require(_file_identity(os.fstat(fd))==before and _canonical_file(path)==(before,parents),
+            "input changed while reading")
+    except (OSError,RuntimeError) as error:
+        raise Refusal("input unavailable or changed during verified read") from error
+    finally:
+        if fd is not None:os.close(fd)
+
+def read_file(path):
+    with _open_verified_file(path,MAX_BYTES) as (stream,size):
+        raw=stream.read(MAX_BYTES+1)
+        require(len(raw)==size,"input changed while reading")
+    return raw
 
 def allowlist(raw,pin):
     require(digest(raw)==sha(pin,"reviewed allowlist pin"),"allowlist SHA mismatch")

@@ -13,7 +13,7 @@ class GateTests(unittest.TestCase):
         return canonical(d)
     def test_exact_content_not_directory_and_mutation_revokes(self):
         with tempfile.TemporaryDirectory() as d:
-            root=Path(d);good=root/"synthetic-owner.fbx";good.write_bytes(b"synthetic approved source")
+            root=Path(d).resolve();good=root/"synthetic-owner.fbx";good.write_bytes(b"synthetic approved source")
             bad=root/"synthetic-unknown.fbx";bad.write_bytes(b"synthetic unknown source")
             manifest=self.manifest(good.read_bytes());pin=digest(manifest)
             yes=g.check_source(good,root,manifest,pin)
@@ -24,14 +24,14 @@ class GateTests(unittest.TestCase):
             self.assertFalse(g.check_source(good,root,manifest,pin)["approved"])
     def test_symlink_wrong_scope_unpinned_or_unapproved_refused(self):
         with tempfile.TemporaryDirectory() as d:
-            root=Path(d);p=root/"synthetic.fbx";p.write_bytes(b"synthetic")
+            root=Path(d).resolve();p=root/"synthetic.fbx";p.write_bytes(b"synthetic")
             m=self.manifest(p.read_bytes());link=root/"linked.fbx";link.symlink_to(p)
             with self.assertRaises(Refusal):g.check_source(link,root,m,digest(m))
             with self.assertRaises(Refusal):g.check_source(p,root,m,"0"*64)
             with self.assertRaises(Refusal):g.approved_sources(canonical({"schema":"are.worldforge.owned-inputs.v1"}),digest(canonical({"schema":"are.worldforge.owned-inputs.v1"})))
     def test_derived_binding_requires_approved_parent_and_exact_reviewed_recipe(self):
         with tempfile.TemporaryDirectory() as d:
-            root=Path(d);p=root/"synthetic.fbx";p.write_bytes(b"synthetic")
+            root=Path(d).resolve();p=root/"synthetic.fbx";p.write_bytes(b"synthetic")
             m=self.manifest(p.read_bytes());yes=g.check_source(p,root,m,digest(m))
             recipe=digest(b"synthetic recipe")
             result=g.derivative_binding(parent_result=yes,derivative_sha256=digest(b"synthetic reduced"),recipe_sha256=recipe,reviewed_recipe_pin=recipe)
