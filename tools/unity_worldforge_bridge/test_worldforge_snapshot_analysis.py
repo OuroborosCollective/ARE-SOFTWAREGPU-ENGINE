@@ -1,4 +1,4 @@
-import copy, hashlib, json, os, tempfile, unittest
+import copy, hashlib, json, math, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
 import worldforge_snapshot_analysis as a
 
@@ -67,5 +67,40 @@ class Contract(unittest.TestCase):
         x,d=self.load()
         for cells in (0,65,True):
             with self.assertRaises(ValueError):a.analyze(x,d,cells)
+
+    def test_layered_ring_positive(self):
+        x=copy.deepcopy(BASE)
+        n=32
+        x["vertices"]=[[3*math.cos(2*math.pi*i/n),2*math.sin(2*math.pi*i/n),z]
+                       for z in (-0.3,0.0,0.3) for i in range(n)]
+        x["triangles"]=[]
+        for layer in (0,1):
+            for i in range(n):
+                j=(i+1)%n; base=layer*n
+                x["triangles"].extend([[base+i,base+j,base+n+i],
+                                      [base+j,base+n+j,base+n+i]])
+        doc,d=self.load(x); r=a.analyze(doc,d,1)
+        self.assertTrue(r["ringDetected"])
+        self.assertTrue(r["mirrorSymmetric"])
+        self.assertEqual(r["layerRingFlags"],[True,True,True])
+        self.assertEqual(r["triangleCount"],128)
+        self.assertTrue(r["tiles"][0]["ringFastPath"])
+    def test_cli_fresh_result_and_failure(self):
+        self.load()
+        script=str(Path(a.__file__).resolve())
+        target=self.path/"cli-result.json"
+        args=[sys.executable,"-B",script,"--mesh",str(self.mesh),"--output",str(target),"--cells","4"]
+        run=subprocess.run(args,capture_output=True,timeout=60)
+        self.assertEqual(run.returncode,0,run.stderr.decode())
+        original=target.read_bytes()
+        self.assertEqual(json.loads(original)["triangleCount"],12)
+        self.assertNotEqual(subprocess.run(args,capture_output=True,timeout=60).returncode,0)
+        self.assertEqual(target.read_bytes(),original)
+        self.mesh.write_text('{"invalid":true}')
+        missing=self.path/"invalid-result.json"
+        run=subprocess.run([sys.executable,"-B",script,"--mesh",str(self.mesh),"--output",str(missing)],
+                           capture_output=True,timeout=60)
+        self.assertEqual(run.returncode,2)
+        self.assertFalse(missing.exists())
 
 if __name__=="__main__":unittest.main(verbosity=2)
