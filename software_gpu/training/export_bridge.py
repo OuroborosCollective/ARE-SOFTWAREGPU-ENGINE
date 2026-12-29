@@ -51,7 +51,17 @@ def validate_destination_history(manifest, remote_manifests):
     return {"same_batch_present": already_present, "overlapping_conflicts": 0}
 
 
-def stage(database, output_dir):
+def validate_typed_destination_history(manifest, remote_manifests):
+    """Dispatch only explicitly supported schemas; never mix QA into a v1 shard."""
+    if isinstance(manifest, dict) and manifest.get("protocol") == "are.worldforge.qa-export-batch.v1":
+        from .worldforge_qa_outbox import validate_destination_history as validate_qa_history
+        return validate_qa_history(manifest, remote_manifests)
+    if not isinstance(manifest, dict) or manifest.get("protocol") != "are.learning-export-batch.v1":
+        raise ValueError("EXPORT_MANIFEST_PROTOCOL_INVALID")
+    return validate_destination_history(manifest, remote_manifests)
+
+
+def stage(database, output_dir, *, include_worldforge_qa=False):
     """Prepare at most one exact batch; leave sub-threshold data untouched."""
     batch = prepare_batch(database)
     result = {"protocol": "are.learning-export-stage.v1",
@@ -59,18 +69,31 @@ def stage(database, output_dir):
               "outbox": export_status(database), "files": None}
     if batch is not None:
         result["files"] = write_batch(batch, output_dir, source_path=database)
+    if include_worldforge_qa:
+        # Explicit deployment opt-in only; absent QA lane does not create schema.
+        from .worldforge_qa_outbox import stage as stage_qa
+        result["worldforge_qa"] = stage_qa(database, output_dir)
     return result
 
 
-def packet(database, batch_id):
+def packet(database, batch_id, *, lane="learner-v1"):
     """Return original JSONL bytes as base64, never execute anything in them."""
-    batch = read_batch(database, batch_id)
-    context = context_payload(database)
+    if lane == "worldforge-qa":
+        from . import worldforge_qa_outbox as qa
+        batch = qa.read_batch(database, batch_id)
+        context = qa.context_payload(database)
+        protocol = "are.worldforge.qa-export-transport.v1"
+    elif lane == "learner-v1":
+        batch = read_batch(database, batch_id)
+        context = context_payload(database)
+        protocol = "are.learning-export-transport.v1"
+    else:
+        raise ValueError("EXPORT_LANE_INVALID")
     if len(batch.payload) + len(context) > MAX_TRANSPORT_BYTES:
         raise ValueError("EXPORT_TRANSPORT_SIZE: use a bounded file transfer; never truncate a batch")
     if hashlib.sha256(context).hexdigest() != batch.manifest["context_sha256"]:
         raise ValueError("EXPORT_CONTEXT_HASH")
-    return {"protocol": "are.learning-export-transport.v1",
+    return {"protocol": protocol,
             "manifest": batch.manifest,
             "encoding": "base64", "payload": base64.b64encode(batch.payload).decode("ascii"),
             "context_payload": base64.b64encode(context).decode("ascii")}
@@ -100,13 +123,23 @@ def _validate_target(target, uri, revision):
 
 def acknowledge_readback(database, batch_id, readback_path, *, target, uri,
                          revision, private, connector_readback, context_readback_path=None,
-                         context_uri=None, context_revision=None):
+                         context_uri=None, context_revision=None, lane="learner-v1",
+                         manifest_readback_path=None, manifest_uri=None, manifest_revision=None):
     """Validate complete returned bytes plus explicit authenticated provenance.
 
     ``connector_readback`` and ``private`` are assertions by the authenticated
     caller, not claims independently established by this offline function.
     Acknowledgement preserves that provenance together with the verified bytes.
     """
+    if lane == "worldforge-qa":
+        from .worldforge_qa_outbox import acknowledge_readback as acknowledge_qa
+        return acknowledge_qa(database, batch_id, readback_path, target=target, uri=uri,
+                              revision=revision, private=private, connector_readback=connector_readback,
+                              context_readback_path=context_readback_path, context_uri=context_uri,
+                              context_revision=context_revision, manifest_readback_path=manifest_readback_path,
+                              manifest_uri=manifest_uri, manifest_revision=manifest_revision)
+    if lane != "learner-v1":
+        raise ValueError("EXPORT_LANE_INVALID")
     if private is not True or connector_readback is not True:
         raise ValueError("EXPORT_REMOTE_PRIVATE_READBACK_REQUIRED")
     _validate_target(target, uri, revision)
@@ -172,28 +205,47 @@ def main(argv=None):
     parser.add_argument("--revision")
     parser.add_argument("--context-uri")
     parser.add_argument("--context-revision")
+    parser.add_argument("--manifest-readback", type=Path)
+    parser.add_argument("--manifest-uri")
+    parser.add_argument("--manifest-revision")
     parser.add_argument("--verified-private-connector-readback", action="store_true")
+    parser.add_argument("--lane", choices=("learner-v1", "worldforge-qa"), default="learner-v1")
+    parser.add_argument("--include-worldforge-qa", action="store_true",
+                        help="also stage an already-enabled QA lane in its separate partition")
     args = parser.parse_args(argv)
+    if args.include_worldforge_qa and (args.action != "stage" or args.lane != "learner-v1"):
+        parser.error("--include-worldforge-qa is only valid for existing learner-v1 stage")
     if args.action == "status":
-        result = export_status(args.db)
+        if args.lane == "worldforge-qa":
+            from .worldforge_qa_outbox import status as qa_status
+            result = qa_status(args.db)
+        else:
+            result = export_status(args.db)
     elif args.action == "stage":
         if not args.output_dir:
             parser.error("stage requires --output-dir")
-        result = stage(args.db, args.output_dir)
+        if args.lane == "worldforge-qa":
+            from .worldforge_qa_outbox import stage as qa_stage
+            result = qa_stage(args.db, args.output_dir)
+        else:
+            result = stage(args.db, args.output_dir, include_worldforge_qa=args.include_worldforge_qa)
     elif args.action == "packet":
         if not args.batch_id:
             parser.error("packet requires --batch-id")
-        result = packet(args.db, args.batch_id)
+        result = packet(args.db, args.batch_id, lane=args.lane)
     else:
         if not all((args.batch_id, args.readback, args.context_readback, args.target, args.uri, args.revision,
                     args.context_uri, args.context_revision,
                     args.verified_private_connector_readback)):
             parser.error("ack-readback requires a batch and verified private connector bytes/provenance")
+        if args.lane == "worldforge-qa" and not all((args.manifest_readback,args.manifest_uri,args.manifest_revision)):
+            parser.error("QA ack-readback requires exact manifest bytes and provenance")
         result = acknowledge_readback(
             args.db, args.batch_id, args.readback, target=args.target, uri=args.uri,
             revision=args.revision, private=True, connector_readback=True,
             context_readback_path=args.context_readback, context_uri=args.context_uri,
-            context_revision=args.context_revision)
+            context_revision=args.context_revision, lane=args.lane, manifest_readback_path=args.manifest_readback,
+            manifest_uri=args.manifest_uri, manifest_revision=args.manifest_revision)
     print(json.dumps(result, sort_keys=True, allow_nan=False))
 
 
