@@ -7,8 +7,8 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
-from software_gpu.research.bio_workrooms import (POLICIES, build_bio_workrooms,
-    run_bio_workrooms, validate_bio_receipt)
+from software_gpu.research.bio_workrooms import (FRONTIER_POLICIES, POLICIES,
+    build_bio_workrooms, run_bio_workrooms, validate_bio_receipt)
 from software_gpu.research.native_symbolic import FLAGS, NATIVE, compiler
 from software_gpu.research.workrooms import descriptor, encode_request
 from software_gpu.tests.test_workrooms import renderer_oracle, scene_fixture
@@ -29,6 +29,14 @@ def sparse_scene():
 
 
 class TestBioWorkRooms(unittest.TestCase):
+    def test_frontier_policy_contract_is_explicit_and_complete(self):
+        self.assertEqual(
+            FRONTIER_POLICIES,
+            frozenset(('frontier', 'locality+frontier', 'combined',
+                       'without-locality', 'without-reuse', 'without-checkpoints')),
+        )
+        self.assertTrue(FRONTIER_POLICIES.issubset(POLICIES))
+
     @classmethod
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory(prefix='are-bio-workrooms-')
