@@ -186,6 +186,19 @@ _MAX_BATCH_TRIANGLES = 4096
 _MAX_BATCH_VERTICES = 8192
 
 
+def _remap_tile_faces(global_faces, vertex_ids, source_vertex_count):
+    """Map global tile faces with the cheaper bounded strategy."""
+    index_count = global_faces.size
+    dense_work = source_vertex_count + len(vertex_ids)
+    search_work = index_count * (1.0 + np.log2(max(2, len(vertex_ids))))
+    if search_work < dense_work:
+        return ("searchsorted",
+                np.searchsorted(vertex_ids, global_faces).astype(np.int32, copy=False))
+    remap = np.full(source_vertex_count, -1, dtype=np.int64)
+    remap[vertex_ids] = np.arange(len(vertex_ids), dtype=np.int64)
+    return "dense", remap[global_faces].astype(np.int32, copy=False)
+
+
 def iter_geometry_tiles(points, faces, cells=16):
     """Yield deterministic, locally indexed tiles from decoded geometry."""
     points = np.asarray(points)
@@ -221,8 +234,7 @@ def iter_geometry_tiles(points, faces, cells=16):
             end += 1
         global_faces = ordered_faces[start:end]
         vertex_ids = np.unique(global_faces.reshape(-1))
-        # np.unique returns sorted ids; searchsorted avoids a dense per-tile map.
-        local_faces = np.searchsorted(vertex_ids, global_faces)
+        _, local_faces = _remap_tile_faces(global_faces, vertex_ids, len(points))
         yield {
             "tile": coord,
             "bounds": bounds,

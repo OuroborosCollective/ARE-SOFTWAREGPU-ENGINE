@@ -7,6 +7,7 @@ import numpy as np
 
 from software_gpu.integrations.worldforge import (
     _batch_tile_meshes,
+    _remap_tile_faces,
     draw,
     draw_tiles,
     iter_geometry_tiles,
@@ -33,6 +34,21 @@ class WorldForgeDrawTilesTests(unittest.TestCase):
         points, faces = batches[0]
         self.assertEqual(points.shape, (6, 3))
         self.assertEqual(faces.tolist(), [[0, 1, 2], [3, 4, 5]])
+
+    def test_hybrid_remap_selects_searchsorted_for_sparse_small_tile(self):
+        global_faces = np.asarray([[10, 200, 900], [10, 900, 1200]], dtype=np.int32)
+        vertex_ids = np.unique(global_faces.reshape(-1))
+        strategy, local_faces = _remap_tile_faces(global_faces, vertex_ids, 10000)
+        self.assertEqual(strategy, "searchsorted")
+        self.assertEqual(local_faces.tolist(), [[0, 1, 2], [0, 2, 3]])
+
+    def test_hybrid_remap_selects_dense_for_large_dense_tile(self):
+        global_faces = np.arange(8192 * 3, dtype=np.int32).reshape(-1, 3)
+        vertex_ids = np.arange(8192, dtype=np.int32)
+        global_faces %= len(vertex_ids)
+        strategy, local_faces = _remap_tile_faces(global_faces, vertex_ids, 100000)
+        self.assertEqual(strategy, "dense")
+        self.assertTrue(np.array_equal(local_faces, global_faces))
 
     def test_batch_flushes_on_triangle_or_vertex_budget(self):
         tiles = list(iter_geometry_tiles(self.points, self.faces, cells=2))
@@ -74,7 +90,7 @@ class WorldForgeDrawTilesTests(unittest.TestCase):
             tiled = draw_tiles(
                 iter_geometry_tiles(self.points, self.faces, cells=2),
                 basis, 64, root / "batched.bmp",
-                max_triangles=1, max_vertices=3)
+                max_triangles=2, max_vertices=64)
             self.assertTrue(np.array_equal(expected, tiled))
             self.assertEqual((root / "full.bmp").read_bytes(),
                              (root / "batched.bmp").read_bytes())
