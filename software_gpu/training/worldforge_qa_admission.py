@@ -167,13 +167,15 @@ HARD_ZERO=("missingMeshReferences","emptyMeshColliders","unsupportedTerrains","t
            "interiorTerrainOverlapPairs","verticalMismatchSeams","horizontalOffsetSeams",
            "rendererBudgetExceeded")
 
-def metrics(raw):
-    d=parse(raw);require(isinstance(d,dict) and d.get("schema")=="worldforge.scene-audit.v1","scene audit schema")
-    try:m={k:integer(d[k],lo,hi,k) for k,(lo,hi) in BOUNDS.items()}
-    except KeyError as e:raise Refusal("missing required audit aggregate") from e
-    m["placementBudgetExceeded"]=boolean(d.get("placementBudgetExceeded"),"placementBudgetExceeded")
-    m["heightToleranceMetres"]=finite(d.get("heightToleranceMetres"),.0001,10,"height tolerance")
-    m["adjacencyToleranceMetres"]=finite(d.get("adjacencyToleranceMetres"),.001,1,"edge search tolerance")
+AGGREGATE_FIELDS=set(BOUNDS)|{"placementBudgetExceeded","heightToleranceMetres","adjacencyToleranceMetres"}
+
+def validate_aggregate_metrics(m):
+    """Single authoritative aggregate gate for native admission, promotion and batch readback."""
+    exact(m,AGGREGATE_FIELDS,"aggregate metrics")
+    for k,(lo,hi) in BOUNDS.items():integer(m[k],lo,hi,k)
+    boolean(m["placementBudgetExceeded"],"placement exceeded")
+    finite(m["heightToleranceMetres"],.0001,10,"height tolerance")
+    finite(m["adjacencyToleranceMetres"],.001,1,"edge tolerance")
     r=m["meshRenderers"];valid=m["meshRenderersWithMesh"];terrain=m["terrainCount"];pairs=m["seamPairs"]
     require(r+m["skinnedExcluded"]+m["otherRenderersExcluded"]<=50000,"renderer total invariant")
     require(valid<=r and m["activeEnabledMeshRenderers"]<=valid and m["uniqueMeshObjects"]<=valid and (valid==0 or m["uniqueMeshObjects"]>0),"renderer subset invariant")
@@ -182,6 +184,16 @@ def metrics(raw):
     require(m["eligibleTerrainCount"]+m["unsupportedTerrains"]==terrain and m["terrainColliderWarnings"]<=terrain,"terrain subset invariant")
     require(pairs+m["interiorTerrainOverlapPairs"]<=m["eligibleTerrainCount"]*(m["eligibleTerrainCount"]-1)//2,"terrain pair invariant")
     require(2*pairs<=m["seamSamples"]<=257*pairs and all(m[x]<=pairs for x in ("verticalMismatchSeams","horizontalOffsetSeams","cappedSeams")),"seam sample invariant")
+    return m
+
+def metrics(raw):
+    d=parse(raw);require(isinstance(d,dict) and d.get("schema")=="worldforge.scene-audit.v1","scene audit schema")
+    try:m={k:d[k] for k in AGGREGATE_FIELDS}
+    except KeyError as e:raise Refusal("missing required audit aggregate") from e
+    validate_aggregate_metrics(m)
+    m["heightToleranceMetres"]=float(m["heightToleranceMetres"])
+    m["adjacencyToleranceMetres"]=float(m["adjacencyToleranceMetres"])
+    valid=m["meshRenderersWithMesh"];pairs=m["seamPairs"]
     # Inspect sizes only, not the private names/paths or example identities within these lists.
     for field,limit in (("worstRenderers",20),("worstSeams",80),("diagnosticExamples",80)):
         require(isinstance(d.get(field),list) and len(d[field])<=limit,"diagnostic row budget")
@@ -334,18 +346,14 @@ def verify_projection(record):
             sha(d[field],field)
         integer(d["assetCount"],1,MAX_INPUT_ASSETS,"asset count")
         require(isinstance(d["unityVersion"],str) and VERSION.fullmatch(d["unityVersion"]),"Unity version")
-        m=exact(d["metrics"],set(BOUNDS)|{"placementBudgetExceeded","heightToleranceMetres","adjacencyToleranceMetres"},"aggregate metrics")
-        for k,(lo,hi) in BOUNDS.items():integer(m[k],lo,hi,k)
-        boolean(m["placementBudgetExceeded"],"placement exceeded")
-        finite(m["heightToleranceMetres"],.0001,10,"height tolerance")
-        finite(m["adjacencyToleranceMetres"],.001,1,"edge tolerance")
-        require(d["qualityEvidence"]==evidence_labels(m),"quality label projection mismatch")
+        m=validate_aggregate_metrics(d["metrics"])
+        require(canonical(d["qualityEvidence"])==canonical(evidence_labels(m)),"quality label projection mismatch")
         v=exact(d["validity"],("nativeExecutionCompleted","nativeTestsPassed","nativeExitCode","staticQaGatePassed","staticQaGateFailures",
             "physicalCrossingVerified","renderedFrameComparisonVerified"),"validity")
         require(v["nativeExecutionCompleted"] is True,"execution incomplete")
         boolean(v["nativeTestsPassed"],"native tests")
         integer(v["nativeExitCode"],0,255,"native exit")
-        require(v==validity(m,v),"validity projection mismatch")
+        require(canonical(v)==canonical(validity(m,v)),"validity projection mismatch")
     a,b=record["baseline"],record["candidate"]
     require(a["runIdentitySha256"]!=b["runIdentitySha256"] and a["runProofSha256"]!=b["runProofSha256"],"duplicate runs")
     require(a["unityVersion"]==b["unityVersion"],"Unity version mismatch")
@@ -355,7 +363,7 @@ def verify_projection(record):
         require(task!="intentional-gap-bridge" and b["validity"]["staticQaGatePassed"],"accepted label contradicts QA evidence")
     deltas={field:b["metrics"][field]-a["metrics"][field] for field in BOUNDS if field not in
             ("placementTriangleBudget","rendererTriangleBudget")}
-    require(record["candidateMinusBaseline"]==deltas,"delta projection mismatch")
+    require(canonical(record["candidateMinusBaseline"])==canonical(deltas),"delta projection mismatch")
     material={"schema":SCHEMA,"runProofs":sorted([a["runProofSha256"],b["runProofSha256"]]),
         "comparisonContextSha256":record["comparisonContextSha256"],"scopeContractSha256":record["scopeContractSha256"],
         "sourceFamilySha256":record["sourceFamilySha256"],"taskKind":task}
