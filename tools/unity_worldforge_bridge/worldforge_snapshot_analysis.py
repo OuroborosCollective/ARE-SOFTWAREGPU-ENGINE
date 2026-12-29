@@ -26,13 +26,41 @@ def unique(items):
 def nonfinite(value):
     raise ValueError("nonfinite JSON value")
 
+def _file_identity(st):
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    if (not stat.S_ISREG(st.st_mode) or st.st_ino <= 0 or
+            getattr(st, "st_file_attributes", 0) & reparse):
+        raise ValueError("snapshot must be an identifiable regular nonlinked file")
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns,
+            getattr(st, "st_birthtime_ns", None))
+
+def _same_open_identity(by_path, by_fd):
+    # Windows 3.12+ may expose birthtime and change-time differently via
+    # lstat/fstat. Compare common fields here and each whole view afterwards.
+    if os.name == "nt" and by_path[5] is not None and by_fd[5] is not None:
+        return by_path[:4] == by_fd[:4] and by_path[5] == by_fd[5]
+    return by_path == by_fd
+
 def load_snapshot(path):
-    if not path.is_absolute() or path.is_symlink() or not path.is_file():
+    if not path.is_absolute():
         raise ValueError("snapshot must be an absolute regular file")
-    with path.open("rb") as f:
-        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-            raise ValueError("not a regular input")
-        raw = f.read(MAX_BYTES + 1)
+    before = _file_identity(path.lstat())
+    if before[2] > MAX_BYTES:
+        raise ValueError("snapshot too large")
+    flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) |
+             getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    fd = os.open(path, flags)
+    try:
+        opened = _file_identity(os.fstat(fd))
+        if not _same_open_identity(before, opened) or _file_identity(path.lstat()) != before:
+            raise ValueError("snapshot changed before reading")
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            raw = f.read(MAX_BYTES + 1)
+        if (len(raw) != before[2] or _file_identity(os.fstat(fd)) != opened or
+                _file_identity(path.lstat()) != before):
+            raise ValueError("snapshot changed during reading")
+    finally:
+        os.close(fd)
     if len(raw) > MAX_BYTES:
         raise ValueError("snapshot too large")
     doc = json.loads(raw, object_pairs_hook=unique, parse_constant=nonfinite)

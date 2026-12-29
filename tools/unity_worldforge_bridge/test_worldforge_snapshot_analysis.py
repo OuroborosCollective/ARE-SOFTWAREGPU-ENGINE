@@ -1,4 +1,5 @@
-import copy, hashlib, json, math, os, subprocess, sys, tempfile, unittest
+import copy, hashlib, io, json, math, os, subprocess, sys, tempfile, unittest
+from unittest.mock import patch
 from pathlib import Path
 import worldforge_snapshot_analysis as a
 
@@ -59,6 +60,50 @@ class Contract(unittest.TestCase):
         with self.assertRaises(ValueError):a.load_snapshot(self.mesh)
         link=self.path/"meshlink";link.symlink_to(self.mesh)
         with self.assertRaises(ValueError):a.load_snapshot(link)
+    def _assert_swap_refused(self, replacement):
+        actual_io, actual_os = io.open, os.open
+        swapped = False
+        def interleave(path):
+            nonlocal swapped
+            if not swapped and not isinstance(path, int) and os.fspath(path) == str(self.mesh):
+                os.replace(replacement, self.mesh)
+                swapped = True
+        def io_open(path, *args, **kwargs):
+            interleave(path)
+            return actual_io(path, *args, **kwargs)
+        def os_open(path, *args, **kwargs):
+            interleave(path)
+            return actual_os(path, *args, **kwargs)
+        # Deterministic interleaving at the open boundary. Actual files,
+        # replacement, OS descriptors and reads; no simulated file contents.
+        with patch.object(io, "open", io_open), patch.object(os, "open", os_open):
+            with self.assertRaises((ValueError, OSError)):
+                a.load_snapshot(self.mesh)
+        self.assertTrue(swapped)
+
+    def test_file_replaced_after_path_check_is_refused(self):
+        self.load()
+        other = self.path / "other.json"
+        doc = copy.deepcopy(BASE)
+        doc["assetGuid"] = "f" * 32
+        other.write_text(json.dumps(doc))
+        self._assert_swap_refused(other)
+
+    def test_symlink_replaced_after_path_check_is_refused(self):
+        self.load()
+        other = self.path / "other.json"
+        other.write_text(json.dumps(BASE))
+        link = self.path / "new-link"
+        try:
+            link.symlink_to(other)
+        except OSError as error:
+            self.skipTest(str(error))
+        self._assert_swap_refused(link)
+
+    def test_stable_regular_snapshot_keeps_exact_source_digest(self):
+        doc, _ = self.load()
+        self.assertEqual(doc, BASE)
+
     def test_zero_extent_fails(self):
         x=copy.deepcopy(BASE);x["vertices"]=[[0,0,0]]*8
         doc,d=self.load(x)
