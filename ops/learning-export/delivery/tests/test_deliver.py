@@ -104,6 +104,17 @@ class Deliver(unittest.TestCase):
         self.d.HfApi, self.d.hf_hub_download = hub.api, hub.download
 
     # -- finding 1: a damaged completed batch must not block newer pending ones ----------------------------------------
+    def test_typed_partition_and_fixture_refusal_before_authentication(self):
+        manifest={"protocol":"are.worldforge.qa-export-batch.v1","stream_id":STREAM,"fixture_only":False}
+        self.assertEqual(self.d.remote_base(manifest),"worldforge-qa/data/"+STREAM)
+        self.assertEqual(self.d.remote_base({"protocol":"are.learning-export-batch.v1","stream_id":STREAM}),"data/"+STREAM)
+        self.d.TOKEN=self.tmp/"does-not-exist"
+        for invalid in (dict(manifest,fixture_only=True),dict(manifest,protocol="are.worldforge.qa-test-export-batch.v1")):
+            with self.assertRaises(ValueError):
+                self.d.to_huggingface(invalid,{},self.tmp,lease_check=lambda:None)
+        with self.assertRaisesRegex(ValueError,"QA_LEASE_REQUIRED"):
+            self.d.to_huggingface(manifest,{},self.tmp)
+
     def test_a_damaged_completed_batch_does_not_block_a_newer_pending_batch(self):
         old, _ = stage(self.d.STAGING, 1)
         new, _ = stage(self.d.STAGING, 1501, b'{"e":2}\n')

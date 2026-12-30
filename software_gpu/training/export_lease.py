@@ -22,12 +22,18 @@ SCHEMA = ("CREATE TABLE leases (stream_id TEXT PRIMARY KEY, batch_id TEXT NOT NU
           "token TEXT NOT NULL, expires_ns INTEGER NOT NULL, fence INTEGER NOT NULL)")
 
 
-def lease(database, lease_path, batch_id, *, action, token=None, ttl_seconds=3600):
+def lease(database, lease_path, batch_id, *, action, token=None, ttl_seconds=3600, lane="learner-v1", _fixture=False):
     if action not in ("claim", "check", "renew", "release"):
         raise ValueError("EXPORT_LEASE_ACTION")
     if type(ttl_seconds) is not int or not 60 <= ttl_seconds <= 7200:
         raise ValueError("EXPORT_LEASE_TTL")
-    batch = read_batch(database, batch_id)
+    if lane == "worldforge-qa":
+        from .worldforge_qa_outbox import read_batch as read_qa_batch
+        batch = read_qa_batch(database, batch_id, _fixture=_fixture)
+    elif lane == "learner-v1" and not _fixture:
+        batch = read_batch(database, batch_id)
+    else:
+        raise ValueError("EXPORT_LEASE_LANE_INVALID")
     path = Path(lease_path).expanduser()
     source = Path(database).expanduser().resolve(strict=True)
     if path.is_symlink():
@@ -99,9 +105,10 @@ def main(argv=None):
     parser.add_argument("--lease-db", type=Path, required=True)
     parser.add_argument("--batch-id", required=True)
     parser.add_argument("--token")
+    parser.add_argument("--lane", choices=("learner-v1", "worldforge-qa"), default="learner-v1")
     args = parser.parse_args(argv)
     print(json.dumps(lease(args.db, args.lease_db, args.batch_id,
-                           action=args.action, token=args.token), sort_keys=True))
+                           action=args.action, token=args.token, lane=args.lane), sort_keys=True))
 
 
 if __name__ == "__main__":
