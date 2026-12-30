@@ -158,6 +158,67 @@ class AdmissionTests(unittest.TestCase):
             b=Bundle();b.rows["candidate"]["proof"][field]=True
             self.assertRefused(b,"separate authentic measurement")
 
+    def test_terrain_seam_positive_cannot_remove_the_measured_seam(self):
+        b=Bundle()
+        before=b.rows["baseline"]["audit"]
+        before.update(terrainCount=2,eligibleTerrainCount=2,seamPairs=1,seamSamples=25,
+            verticalMismatchSeams=1,worstSeams=[{"terrainA":PRIVATE}])
+        after=b.rows["candidate"]["audit"]
+        after.update(terrainCount=1,eligibleTerrainCount=1,seamPairs=0,seamSamples=0,
+            verticalMismatchSeams=0,worstSeams=[])
+        # Re-seal the complete audit, native summary and proof chain. The
+        # generic static gate is valid for one tile, but not a positive seam fix.
+        self.assertRefused(b,"terrain seam coverage")
+        b.ad["reviewedOutcome"]="needs-review";b.reseal()
+        r=b.test_validate()
+        self.assertTrue(r["candidate"]["validity"]["staticQaGatePassed"])
+        self.assertEqual(r["candidate"]["qualityEvidence"]["worldYHeight"]["status"],"unknown-no-sampled-pairs")
+        b.ad.update(taskKind="scene-layout",reviewedOutcome="accepted-static-qa");b.reseal()
+        self.assertTrue(b.test_validate()["candidate"]["validity"]["staticQaGatePassed"])
+
+    def test_positive_seam_requires_comparable_uncapped_coverage(self):
+        for changes in ({"seamSamples":99},{"cappedSeams":1},{"terrainCount":5,"eligibleTerrainCount":5},
+                        {"seamPairs":3,"worstSeams":[{"terrainA":PRIVATE}]*3}):
+            with self.subTest(changes=changes):
+                b=Bundle();b.rows["candidate"]["audit"].update(changes)
+                self.assertRefused(b,"terrain seam coverage")
+        b=Bundle()
+        b.rows["baseline"]["audit"]["cappedSeams"]=1
+        self.assertRefused(b,"terrain seam coverage")
+        b=Bundle();self.assertEqual(b.test_validate()["reviewedOutcome"],"accepted-static-qa")
+
+    def test_seam_coverage_rechecked_in_projection_and_batch(self):
+        # Only a synthetic, in-memory adversarial production-shaped envelope.
+        # It is never a native result/production observation and never inserted.
+        from software_gpu.training import worldforge_qa_outbox as outbox
+        record=Bundle().test_validate()
+        record.update(schema=q.SCHEMA,productionRecord=True,status="internal-review-candidate-not-exported",
+            origin="owner-internal-reviewed-native")
+        a,b=record["baseline"],record["candidate"]
+        b["metrics"].update(terrainCount=1,eligibleTerrainCount=1,seamPairs=0,seamSamples=0)
+        b["qualityEvidence"]=q.evidence_labels(b["metrics"])
+        b["validity"]=q.validity(b["metrics"],b["validity"])
+        record["candidateMinusBaseline"]={k:b["metrics"][k]-a["metrics"][k] for k in q.BOUNDS
+            if k not in ("placementTriangleBudget","rendererTriangleBudget")}
+        record["comparisonId"]=q.digest(q.canonical({"schema":q.SCHEMA,
+            "runProofs":sorted([a["runProofSha256"],b["runProofSha256"]]),
+            "comparisonContextSha256":record["comparisonContextSha256"],
+            "scopeContractSha256":record["scopeContractSha256"],
+            "sourceFamilySha256":record["sourceFamilySha256"],"taskKind":record["taskKind"]}))
+        with self.assertRaisesRegex(q.Refusal,"terrain seam coverage"):
+            q.verify_projection(record)
+        envelope=q.canonical({"protocol":outbox.EVENT_PROTOCOL,"event_kind":"worldforge_qa_comparison",
+            "aggregate":record,"export_policy_sha256":h("synthetic-policy"),"owner_export_policy_evidence_sha256":h("synthetic-evidence")})
+        row={"event_seq":1,"comparison_id":record["comparisonId"],"event_json":envelope.decode(),"event_sha256":q.digest(envelope)}
+        with self.assertRaisesRegex(q.Refusal,"terrain seam coverage"):
+            outbox._batch({"context_json":"{}"},[row],False)
+        # Production promotion must fail before attempting any DB access.
+        with tempfile.TemporaryDirectory() as d:
+            db=Path(d)/"must-not-be-created.sqlite3"
+            with self.assertRaisesRegex(q.Refusal,"terrain seam coverage"):
+                outbox.promote(db,q.canonical(record),b"{}",h("{}"))
+            self.assertFalse(db.exists())
+
     def test_windows_stat_compatibility_and_same_source_change_checks(self):
         # Synthetic metadata tuple exercises the known CPython Windows API
         # discrepancy; actual-file assertion and diagnostic below test this host.

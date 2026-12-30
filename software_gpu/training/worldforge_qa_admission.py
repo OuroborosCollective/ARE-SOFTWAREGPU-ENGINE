@@ -242,6 +242,18 @@ def validity(m,proof):
             "staticQaGatePassed":proof["nativeExitCode"]==0 and proof["nativeTestsPassed"] and not missing,
             "staticQaGateFailures":missing,"physicalCrossingVerified":False,"renderedFrameComparisonVerified":False}
 
+def require_accepted_seam_coverage(task,outcome,a,b):
+    """Conservative aggregate guard; identity/geometry still needs private native review."""
+    if task!="terrain-seam" or outcome!="accepted-static-qa":
+        return
+    before,after=a["metrics"],b["metrics"]
+    # A positive seam comparison may not discard tiles/sampled pairs or
+    # reduce the sampling grid. Capped coverage remains needs-review.
+    require(before["seamPairs"]>0 and after["seamPairs"]>0 and
+        before["cappedSeams"]==after["cappedSeams"]==0 and
+        all(before[k]==after[k] for k in ("terrainCount","eligibleTerrainCount","seamPairs","seamSamples")),
+        "terrain seam coverage must remain nonempty, comparable and uncapped")
+
 def descriptor(raws,role,ad,allowed,test_only):
     refs=exact(ad[role],("auditSha256","nativeReceiptSha256","runProofSha256","inventorySha256"),role)
     for k in refs:sha(refs[k],role+" "+k)
@@ -306,6 +318,7 @@ def _validate_pair(*,allowlist_bytes,allowlist_pin,admission_bytes,admission_pin
     if outcome=="accepted-static-qa":
         require(task!="intentional-gap-bridge","intentional gap/bridge needs genuine physical support and traversal evidence")
         require(b["validity"]["staticQaGatePassed"],"reviewed accepted label contradicts actual static QA gate")
+    require_accepted_seam_coverage(task,outcome,a,b)
     # Order-independent pair identity prevents replaying the same two runs with roles inverted.
     # A corrected label or inverse roles on the same pair produces a conflict, not a second example.
     pair_material={"schema":TEST_SCHEMA if test_only else SCHEMA,"runProofs":sorted([a["runProofSha256"],b["runProofSha256"]]),
@@ -374,6 +387,7 @@ def verify_projection(record):
         require(a["metrics"][field]==b["metrics"][field],"budget/tolerance mismatch")
     if outcome=="accepted-static-qa":
         require(task!="intentional-gap-bridge" and b["validity"]["staticQaGatePassed"],"accepted label contradicts QA evidence")
+    require_accepted_seam_coverage(task,outcome,a,b)
     deltas={field:b["metrics"][field]-a["metrics"][field] for field in BOUNDS if field not in
             ("placementTriangleBudget","rendererTriangleBudget")}
     require(canonical(record["candidateMinusBaseline"])==canonical(deltas),"delta projection mismatch")

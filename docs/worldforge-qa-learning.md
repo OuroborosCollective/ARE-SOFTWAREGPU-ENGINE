@@ -12,7 +12,16 @@ stage path and exporter are unchanged. Explicit QA enable creates only
 `are_worldforge_qa_*_v1` tables/triggers alongside them in the existing database.
 The new stream is derived from the v1 stream ID, separately identified and separately
 leased with the existing lease schema/connector. No existing records are copied into
-QA or interpreted as comparisons. The QA event/batch/context protocols are explicitly
+QA or interpreted as comparisons.
+ A positive `terrain-seam` comparison must record
+nonzero, uncapped seams and equal total/eligible terrain, seam-pair and seam-sample
+counts in both runs. Dropping a tile or reducing measured coverage cannot be an
+accepted seam example. The general static gate still permits genuine single-tile
+scene-layout QA; partial/changed coverage remains a separate needs-review or
+rejected comparison. Aggregate equality is NOT seam identity: the owner-reviewed
+private scope/review evidence must bind the actual matched seam witness and
+sampling plan, and the applied rule/preset revision, before using an accepted
+comparison to learn a repair. Scope changes belong to a different task/contract. The QA event/batch/context protocols are explicitly
 typed. Existing v1 parsers and consumers continue reading `data/<learner-stream>/`
 only; typed consumers must explicitly select `worldforge-qa/data/<qa-stream>/`.
 Same private Hugging Face dataset, same authenticated connector. Do not mix the
