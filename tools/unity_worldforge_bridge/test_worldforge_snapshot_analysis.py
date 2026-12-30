@@ -138,7 +138,13 @@ class Contract(unittest.TestCase):
         run=subprocess.run(args,capture_output=True,timeout=60)
         self.assertEqual(run.returncode,0,run.stderr.decode())
         original=target.read_bytes()
-        self.assertEqual(json.loads(original)["triangleCount"],12)
+        report = json.loads(original)
+        self.assertEqual(report["triangleCount"],12)
+        # Exact CLI output must carry both analytical-only discriminators so
+        # the legacy sidecar consumer cannot mistake it for a prefab request.
+        self.assertIs(report["analyticalOnly"], True)
+        self.assertEqual(report["sourceSha256"], hashlib.sha256(self.mesh.read_bytes()).hexdigest())
+        self.assertEqual(report["schema"], "worldforge.fbx-analysis.v1")
         self.assertNotEqual(subprocess.run(args,capture_output=True,timeout=60).returncode,0)
         self.assertEqual(target.read_bytes(),original)
         self.mesh.write_text('{"invalid":true}')

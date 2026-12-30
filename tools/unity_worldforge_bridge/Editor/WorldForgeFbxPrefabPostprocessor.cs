@@ -12,6 +12,8 @@ namespace SoftwareGpu.WorldForge
     {
         public string schema;
         public string asset;
+        public bool analyticalOnly;
+        public string sourceSha256;
         public bool ringDetected;
         public bool mirrorSymmetric;
         public int layerCount;
@@ -149,6 +151,11 @@ namespace SoftwareGpu.WorldForge
             var analysis = JsonUtility.FromJson<WorldForgeAnalysisJson>(json);
             if (analysis == null || analysis.schema != ExpectedSchema)
                 throw new InvalidDataException("Invalid WorldForge analysis schema.");
+            // The separately invoked snapshot adapter deliberately emits analysis-only
+            // reports. Never use those as legacy prefab-generation sidecars, even
+            // though the schema identifier is shared. Old sidecars omit both fields.
+            if (analysis.analyticalOnly || !string.IsNullOrEmpty(analysis.sourceSha256))
+                throw new InvalidDataException("A mesh snapshot analysis cannot generate a legacy prefab.");
             if (analysis.layerCount < 0)
                 throw new InvalidDataException("Negative layer count.");
             if (analysis.layerRingFlags == null ||

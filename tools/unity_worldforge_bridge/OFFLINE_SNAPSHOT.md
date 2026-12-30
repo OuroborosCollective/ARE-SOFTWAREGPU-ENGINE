@@ -39,8 +39,12 @@ from local engine indices. It does not optimize the FBX, change a prefab,
 guarantee ring detection, render Unity, or demonstrate GPU/FPS acceleration.
 
 Only import a report into the compatible WorldForge editor after validating its
-snapshot identity and source digest. Do not feed this CLI to the prototype
-which invokes `--fbx`; that older contract is incompatible.
+snapshot identity and source digest. Keep snapshot reports separate from the
+legacy FBX sidecar path. The prototype's prefab generator rejects reports with
+`analyticalOnly: true` or a nonempty `sourceSha256`, even though the report
+schema identifier is shared. Legacy sidecars omit both fields; their existing
+validation remains unchanged. Do not feed this CLI to the prototype which invokes
+`--fbx`; that older command contract is incompatible.
 
 ## Tests
 In the installed and separately licensed ARE 1.2.89 environment:
