@@ -1,5 +1,7 @@
 # WorldForge Unity FBX/Prefab Bridge
 
+> **Status:** The automatic FBX postprocessor below is a prototype. Its `--fbx` analyzer is not supplied by ARE 1.2.89. For the bounded, separately invoked and tested mesh-snapshot adapter, see [OFFLINE_SNAPSHOT.md](OFFLINE_SNAPSHOT.md). The contracts are incompatible; do not wire the new adapter into the old automatic postprocessor.
+
 Diese optionale Unity-Editor-Brücke verbindet FBX-Imports mit der WorldForge-Geometrieanalyse.
 
 ## Einrichtung

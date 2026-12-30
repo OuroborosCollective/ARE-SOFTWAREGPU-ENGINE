@@ -1,0 +1,43 @@
+name: WorldForge Unity snapshot / pinned release
+on:
+  pull_request:
+    paths:
+      - 'tools/unity_worldforge_bridge/**'
+      - '.github/workflows/worldforge-unity-snapshot.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  installed-engine:
+    name: ARE 1.2.89 / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Install published engine with verified wheel hash
+        shell: bash
+        run: |
+          python -m pip install "numpy>=1.26,<2" "Pillow>=9.0"
+          printf '%s\n' 'ouroboroscollective-softwaregpu==1.2.89 --hash=sha256:42293e2ed57d32fb50f9b5223e845579333bcbc5d2e565e3d02acf32fe0be261' > "$RUNNER_TEMP/worldforge-are-requirements.txt"
+          python -m pip install --no-deps --require-hashes --only-binary=:all: -r "$RUNNER_TEMP/worldforge-are-requirements.txt"
+      - name: Run exact adapter and tests outside source checkout
+        shell: bash
+        env:
+          OMP_NUM_THREADS: '1'
+          OPENBLAS_NUM_THREADS: '1'
+          NUMBA_NUM_THREADS: '1'
+        run: |
+          mkdir -p "$RUNNER_TEMP/worldforge-test"
+          cp tools/unity_worldforge_bridge/worldforge_snapshot_analysis.py tools/unity_worldforge_bridge/test_worldforge_snapshot_analysis.py "$RUNNER_TEMP/worldforge-test/"
+          cd "$RUNNER_TEMP/worldforge-test"
+          python -c "import software_gpu; assert software_gpu.__version__ == '1.2.89'; print(software_gpu.__file__)"
+          python -B test_worldforge_snapshot_analysis.py
